@@ -1,0 +1,11 @@
+node_modules
+dist
+release
+.env
+android/app/build
+
+# Assinatura do Android: NUNCA vai para o git (guarde uma cópia fora do PC)
+android/keystore.properties
+*.jks
+*.keystore
+android/local.properties

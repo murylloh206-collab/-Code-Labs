@@ -1,0 +1,70 @@
+# Render Blueprint — Faz o deploy do Gateway WhatsApp (Evolution API v2.3.7 com /manager/)
+# e do Banco PostgreSQL automaticamente a partir deste repositório GitHub.
+
+databases:
+  - name: codelabs-whatsapp-db
+    databaseName: evolution_db
+    user: evolution_user
+    plan: basic-256mb # Ou 'free' para testes (bancos free no Render expiram após 30 dias)
+
+services:
+  - type: web
+    name: codelabs-whatsapp-gateway
+    runtime: docker
+    dockerfilePath: ./gateway/Dockerfile
+    dockerContext: ./gateway
+    plan: starter # Recomendado 'starter' ($7/mês) para não hibernar e não desconectar o WhatsApp
+    healthCheckPath: /
+    envVars:
+      - key: SERVER_TYPE
+        value: http
+      - key: SERVER_PORT
+        value: "8080"
+      - key: SERVER_URL
+        sync: false # Preencha com https://codelabs-whatsapp-gateway.onrender.com após criar
+      - key: AUTHENTICATION_API_KEY
+        generateValue: true # Gera automaticamente sua Global API Key para entrar no /manager/
+      - key: AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES
+        value: "true"
+      - key: LANGUAGE
+        value: pt-BR
+      - key: CONFIG_SESSION_PHONE_CLIENT
+        value: CodeLabs CRM
+      - key: CONFIG_SESSION_PHONE_NAME
+        value: Chrome
+      - key: WHATSAPP_WEB_VERSION
+        value: "2.3000.1056523757"
+      - key: DATABASE_ENABLED
+        value: "true"
+      - key: DATABASE_PROVIDER
+        value: postgresql
+      - key: DATABASE_CONNECTION_URI
+        fromDatabase:
+          name: codelabs-whatsapp-db
+          property: connectionString
+      - key: DATABASE_CONNECTION_CLIENT_NAME
+        value: evolution_exchange
+      - key: DATABASE_SAVE_DATA_INSTANCE
+        value: "true"
+      - key: DATABASE_SAVE_DATA_NEW_MESSAGE
+        value: "true"
+      - key: DATABASE_SAVE_MESSAGE_UPDATE
+        value: "true"
+      - key: DATABASE_SAVE_DATA_CONTACTS
+        value: "true"
+      - key: DATABASE_SAVE_DATA_CHATS
+        value: "true"
+      - key: DATABASE_SAVE_DATA_HISTORIC
+        value: "true"
+      - key: CACHE_REDIS_ENABLED
+        value: "false"
+      - key: CACHE_LOCAL_ENABLED
+        value: "true"
+      - key: WEBSOCKET_ENABLED
+        value: "true"
+      - key: RABBITMQ_ENABLED
+        value: "false"
+      - key: SQS_ENABLED
+        value: "false"
+      - key: S3_ENABLED
+        value: "false"

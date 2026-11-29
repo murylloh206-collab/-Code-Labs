@@ -1,0 +1,46 @@
+{
+  "name": "codelabs-crm",
+  "productName": "CodeLabs CRM",
+  "version": "2.0.0",
+  "description": "CRM interno da <Code> Labs: login por pessoa, tasks, leads, métricas do site, simulação e cofre. Windows e tablet (Android).",
+  "author": "<Code> Labs",
+  "main": "electron/main.cjs",
+  "private": true,
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "start": "npm run build && electron .",
+    "app": "concurrently -k \"vite\" \"wait-on http://localhost:5199 && cross-env CRM_DEV=1 electron .\"",
+    "dist": "npm run build && electron-builder --config electron-builder.config.cjs --win nsis --publish never",
+    "pack": "npm run build && electron-builder --config electron-builder.config.cjs --dir",
+    "apk:prepare": "npm run build && npx cap add android",
+    "apk:sync": "npm run build && npx cap sync android",
+    "apk:open": "npx cap open android",
+    "apk:release": "npm run build && npx cap sync android && node scripts/apk-release.mjs",
+    "version:bump": "node scripts/bump-version.mjs"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.4",
+    "@capacitor/app": "^6.0.3",
+    "@capacitor/core": "^6.2.4",
+    "@capacitor/filesystem": "^6.0.4",
+    "@capawesome-team/capacitor-file-opener": "^6.1.0",
+    "@supabase/supabase-js": "^2.119.2",
+    "electron-updater": "~6.3.9",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.4",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.0",
+    "cross-env": "^7.0.3",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "wait-on": "^8.0.1"
+  }
+}

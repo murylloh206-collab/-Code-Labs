@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">CodeLabs CRM</string>
+    <string name="title_activity_main">CodeLabs CRM</string>
+    <string name="package_name">br.com.codelabs.crm</string>
+    <string name="custom_url_scheme">br.com.codelabs.crm</string>
+</resources>

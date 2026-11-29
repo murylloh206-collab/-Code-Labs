@@ -1,0 +1,7 @@
+{
+  "appId": "br.com.codelabs.crm",
+  "appName": "CodeLabs CRM",
+  "webDir": "dist",
+  "android": { "backgroundColor": "#0a0a0c" },
+  "server": { "androidScheme": "https" }
+}

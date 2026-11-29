@@ -1,8 +1,17 @@
 import React, { useRef, useState } from 'react';
-import { Platform, Pressable, View } from 'react-native';
-import { C, clamp, gutter, rem, useBreakpoints, web } from '../theme';
-import { Section, T } from '../ui';
+import { Platform, Pressable, TextInput, View } from 'react-native';
+import { C, clamp, FONT, gutter, MONO, rem, useBreakpoints, web } from '../theme';
+import { Button, openExternal, Section, T, useNav } from '../ui';
 import { Reveal } from '../Reveal';
+import {
+  checkGatewayHealth,
+  fetchCrmChats,
+  fetchCrmMessages,
+  getInstanceState,
+  type EvolutionChat,
+  type EvolutionMessage,
+  type GatewayConfig,
+} from '../WhatsAppGateway';
 
 type TabKey = 'vendas' | 'clientes' | 'rotinas';
 const TABS: { key: TabKey; label: string }[] = [
@@ -88,8 +97,23 @@ const OUTCOMES = [
 
 export function CrmSection() {
   const bp = useBreakpoints();
+  const { toast } = useNav();
   const [tab, setTab] = useState<TabKey>('vendas');
   const tabRefs = useRef<Record<TabKey, any>>({ vendas: null, clientes: null, rotinas: null });
+
+  // Estado de conexão com o Gateway WhatsApp (Render / Evolution API v2.3.7)
+  const [gatewayPanelOpen, setGatewayPanelOpen] = useState(false);
+  const [gatewayCfg, setGatewayCfg] = useState<GatewayConfig>({
+    baseUrl: process.env.EXPO_PUBLIC_WHATSAPP_GATEWAY_URL || 'https://radar-whatsapp-gateway.onrender.com',
+    instanceName: process.env.EXPO_PUBLIC_WHATSAPP_INSTANCE || '',
+    apiKey: process.env.EXPO_PUBLIC_WHATSAPP_API_KEY || '',
+  });
+  const [gatewayStatus, setGatewayStatus] = useState<string>('');
+  const [gatewayLoading, setGatewayLoading] = useState(false);
+  const [liveMessages, setLiveMessages] = useState<EvolutionMessage[]>([]);
+  const [liveChats, setLiveChats] = useState<EvolutionChat[]>([]);
+  const isLive = liveMessages.length > 0 || liveChats.length > 0;
+
   const demo = DEMOS[tab];
 
   const padV = bp.md ? 70 : bp.lg ? 85 : 110;
@@ -109,6 +133,37 @@ export function CrmSection() {
       const key = TABS[next].key;
       setTab(key);
       tabRefs.current[key]?.focus?.();
+    }
+  };
+
+  const handleSyncGateway = async () => {
+    setGatewayLoading(true);
+    setGatewayStatus('Verificando gateway no Render...');
+    try {
+      const health = await checkGatewayHealth(gatewayCfg.baseUrl);
+      if (!gatewayCfg.instanceName.trim() || !gatewayCfg.apiKey.trim()) {
+        setGatewayStatus(
+          `Gateway online (Evolution API v${health.version}). Preencha o Nome da Instância e a API Key para puxar as mensagens para o CRM.`,
+        );
+        toast(`Gateway Evolution v${health.version} online!`);
+        setGatewayLoading(false);
+        return;
+      }
+      const state = await getInstanceState(gatewayCfg);
+      const [msgs, chats] = await Promise.all([
+        fetchCrmMessages(gatewayCfg, 15).catch(() => []),
+        fetchCrmChats(gatewayCfg).catch(() => []),
+      ]);
+      setLiveMessages(msgs);
+      setLiveChats(chats);
+      setGatewayStatus(
+        `Conectado! Instância "${gatewayCfg.instanceName}" (${state}) · ${msgs.length} mensagens e ${chats.length} conversas sincronizadas.`,
+      );
+      toast(`CRM sincronizado com ${gatewayCfg.instanceName} (${msgs.length} mensagens).`);
+    } catch (err: any) {
+      setGatewayStatus(`Erro: ${err?.message || 'Não foi possível conectar ao gateway.'}`);
+    } finally {
+      setGatewayLoading(false);
     }
   };
 
@@ -317,25 +372,140 @@ export function CrmSection() {
                       {demo.subtitle}
                     </T>
                   </View>
-                  <View
+                  <Pressable
+                    testID="gateway-toggle-btn"
+                    role="button"
+                    onPress={() => setGatewayPanelOpen((v) => !v)}
                     style={{
-                      backgroundColor: '#eef2e6',
+                      backgroundColor: isLive ? '#d5ff51' : '#eef2e6',
                       borderWidth: 1,
-                      borderColor: '#d5dec8',
+                      borderColor: isLive ? '#89a825' : '#d5dec8',
                       paddingVertical: bp.md ? 6 : 7,
                       paddingHorizontal: bp.md ? 6 : 10,
                       borderRadius: 4,
                     }}
                   >
-                    <T style={{ color: '#5c684f', fontSize: bp.sm ? rem(0.49) : bp.md ? rem(0.55) : rem(0.62), ...web({ whiteSpace: 'nowrap' }) }}>
-                      AMBIENTE DEMONSTRATIVO
+                    <T style={{ color: isLive ? '#19240d' : '#5c684f', fontSize: bp.sm ? rem(0.49) : bp.md ? rem(0.55) : rem(0.62), fontWeight: isLive ? '700' : '400', ...web({ whiteSpace: 'nowrap' }) }}>
+                      {isLive ? 'GATEWAY WHATSAPP ATIVO' : 'AMBIENTE DEMONSTRATIVO'}
                     </T>
-                  </View>
+                  </Pressable>
                 </View>
+
+                {/* Painel expansível de conexão com o Gateway WhatsApp no Render (Evolution API /manager/) */}
+                {gatewayPanelOpen && (
+                  <View
+                    testID="gateway-config-panel"
+                    style={{
+                      marginTop: 14,
+                      padding: 14,
+                      backgroundColor: '#f4f6ef',
+                      borderWidth: 1,
+                      borderColor: '#cdd7bf',
+                      borderRadius: 6,
+                      gap: 10,
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                      <T style={{ color: '#1f2918', fontSize: rem(0.78), fontWeight: '700' }}>
+                        Conexão Gateway WhatsApp (Render / Evolution API v2.3.7)
+                      </T>
+                      <Pressable
+                        role="link"
+                        onPress={() => openExternal(`${gatewayCfg.baseUrl.replace(/\/+$/, '')}/manager/`)}
+                      >
+                        <T style={{ color: C.blue, fontSize: rem(0.72), textDecorationLine: 'underline', fontWeight: '600' }}>
+                          Abrir /manager/ no navegador ↗
+                        </T>
+                      </Pressable>
+                    </View>
+
+                    <View style={{ flexDirection: bp.sm ? 'column' : 'row', gap: 8 }}>
+                      <View style={{ flex: 1.4 }}>
+                        <T style={{ color: '#5c684f', fontSize: rem(0.65), marginBottom: 3 }}>URL do Gateway no Render</T>
+                        <TextInput
+                          value={gatewayCfg.baseUrl}
+                          onChangeText={(baseUrl) => setGatewayCfg((c) => ({ ...c, baseUrl }))}
+                          placeholder="https://radar-whatsapp-gateway.onrender.com"
+                          style={{
+                            backgroundColor: '#fff',
+                            borderWidth: 1,
+                            borderColor: '#cbd5bd',
+                            borderRadius: 4,
+                            paddingVertical: 7,
+                            paddingHorizontal: 9,
+                            fontSize: rem(0.74),
+                            fontFamily: FONT,
+                            color: '#1f2918',
+                          }}
+                        />
+                      </View>
+                      <View style={{ flex: 0.9 }}>
+                        <T style={{ color: '#5c684f', fontSize: rem(0.65), marginBottom: 3 }}>Nome da Instância</T>
+                        <TextInput
+                          value={gatewayCfg.instanceName}
+                          onChangeText={(instanceName) => setGatewayCfg((c) => ({ ...c, instanceName }))}
+                          placeholder="Ex.: codelabs-crm"
+                          style={{
+                            backgroundColor: '#fff',
+                            borderWidth: 1,
+                            borderColor: '#cbd5bd',
+                            borderRadius: 4,
+                            paddingVertical: 7,
+                            paddingHorizontal: 9,
+                            fontSize: rem(0.74),
+                            fontFamily: FONT,
+                            color: '#1f2918',
+                          }}
+                        />
+                      </View>
+                      <View style={{ flex: 1.1 }}>
+                        <T style={{ color: '#5c684f', fontSize: rem(0.65), marginBottom: 3 }}>Global API Key (AUTHENTICATION_API_KEY)</T>
+                        <TextInput
+                          value={gatewayCfg.apiKey}
+                          onChangeText={(apiKey) => setGatewayCfg((c) => ({ ...c, apiKey }))}
+                          placeholder="Sua chave da Evolution API"
+                          secureTextEntry
+                          style={{
+                            backgroundColor: '#fff',
+                            borderWidth: 1,
+                            borderColor: '#cbd5bd',
+                            borderRadius: 4,
+                            paddingVertical: 7,
+                            paddingHorizontal: 9,
+                            fontSize: rem(0.74),
+                            fontFamily: FONT,
+                            color: '#1f2918',
+                          }}
+                        />
+                      </View>
+                    </View>
+
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                      <T style={{ fontFamily: MONO, color: '#4d5940', fontSize: rem(0.68), flex: 1 }}>
+                        {gatewayStatus || 'Clique para testar o gateway e puxar as mensagens do WhatsApp para o CRM.'}
+                      </T>
+                      <Button
+                        label={gatewayLoading ? 'Sincronizando...' : 'Testar & Puxar Mensagens'}
+                        variant="blue"
+                        disabled={gatewayLoading}
+                        onPress={handleSyncGateway}
+                        style={{ minHeight: 36, paddingVertical: 8, paddingHorizontal: 14 }}
+                        textStyle={{ fontSize: rem(0.72) }}
+                      />
+                    </View>
+                  </View>
+                )}
 
                 {/* Metrics */}
                 <View style={{ flexDirection: 'row', gap: bp.sm ? 6 : bp.md ? 7 : 12, marginVertical: bp.sm ? 19 : 23 }}>
-                  {demo.metrics.map(([label, val]) => (
+                  {(isLive
+                    ? [
+                        ['Conversas WhatsApp', String(liveChats.length || liveMessages.length)],
+                        ['Mensagens puxadas', String(liveMessages.length)],
+                        ['Gateway Render', 'Online'],
+                      ]
+                    : demo.metrics
+                  ).map(([label, val]) => (
                     <View
                       key={label}
                       style={{
@@ -366,75 +536,88 @@ export function CrmSection() {
                 {/* Tab-specific body */}
                 {tab === 'vendas' && (
                   <View style={{ flexDirection: 'row', gap: bp.sm ? 6 : bp.md ? 7 : 12 }}>
-                    {PIPELINE.map((col) => (
-                      <View
-                        key={col.head}
-                        style={{
-                          flex: 1,
-                          backgroundColor: '#f3f5ef',
-                          padding: bp.sm ? 7 : bp.md ? 8 : 12,
-                          borderRadius: 5,
-                          minHeight: bp.sm ? 173 : 165,
-                        }}
-                      >
-                        <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12, gap: bp.sm ? 2 : 0 }}>
-                          <View
-                            style={{
-                              width: bp.sm ? 4 : 5,
-                              height: bp.sm ? 4 : 5,
-                              backgroundColor: C.blue,
-                              borderRadius: 3,
-                              marginRight: bp.sm ? 2 : 6,
-                            }}
-                          />
-                          <T style={{ color: '#667156', fontSize: bp.sm ? rem(0.53) : rem(0.66) }}>{col.head}</T>
-                          <T style={{ color: '#89947b', fontSize: bp.sm ? rem(0.5) : rem(0.6), marginLeft: 'auto' }}>{col.count}</T>
-                        </View>
-                        {col.leads.map((lead, idx) => (
-                          <View
-                            key={lead.name}
-                            style={{
-                              paddingVertical: bp.sm ? 10 : bp.md ? 10 : 12,
-                              paddingHorizontal: bp.sm ? 6 : bp.md ? 7 : 10,
-                              backgroundColor: '#fff',
-                              borderWidth: 1,
-                              borderColor: '#dce3d2',
-                              borderRadius: 4,
-                              marginTop: idx ? 8 : 0,
-                              ...web({ boxShadow: '0 2px 2px #1f290c04' }),
-                            }}
-                          >
-                            <T style={{ color: '#191e16', fontWeight: '600', fontSize: bp.sm ? rem(0.55) : bp.md ? rem(0.59) : rem(0.68) }}>
-                              {lead.name}
-                            </T>
-                            <T
+                    {PIPELINE.map((col, colIdx) => {
+                      // Se houver mensagens reais sincronizadas do gateway, exibe na primeira coluna ("Novo contato")
+                      const liveLeads =
+                        isLive && colIdx === 0
+                          ? liveMessages.slice(0, 3).map((m) => ({
+                              name: m.pushName,
+                              sub: m.text.slice(0, 48),
+                              tag: `WhatsApp · ${m.formattedTime}`,
+                            }))
+                          : col.leads;
+                      return (
+                        <View
+                          key={col.head}
+                          style={{
+                            flex: 1,
+                            backgroundColor: '#f3f5ef',
+                            padding: bp.sm ? 7 : bp.md ? 8 : 12,
+                            borderRadius: 5,
+                            minHeight: bp.sm ? 173 : 165,
+                          }}
+                        >
+                          <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12, gap: bp.sm ? 2 : 0 }}>
+                            <View
                               style={{
-                                fontSize: bp.sm ? rem(0.49) : bp.md ? rem(0.55) : rem(0.6),
-                                color: '#77836a',
-                                marginTop: 5,
-                                lineHeight: bp.sm ? rem(0.49) * 1.5 : undefined,
+                                width: bp.sm ? 4 : 5,
+                                height: bp.sm ? 4 : 5,
+                                backgroundColor: C.blue,
+                                borderRadius: 3,
+                                marginRight: bp.sm ? 2 : 6,
+                              }}
+                            />
+                            <T style={{ color: '#667156', fontSize: bp.sm ? rem(0.53) : rem(0.66) }}>{col.head}</T>
+                            <T style={{ color: '#89947b', fontSize: bp.sm ? rem(0.5) : rem(0.6), marginLeft: 'auto' }}>
+                              {isLive && colIdx === 0 ? String(liveLeads.length).padStart(2, '0') : col.count}
+                            </T>
+                          </View>
+                          {liveLeads.map((lead, idx) => (
+                            <View
+                              key={`${lead.name}-${idx}`}
+                              style={{
+                                paddingVertical: bp.sm ? 10 : bp.md ? 10 : 12,
+                                paddingHorizontal: bp.sm ? 6 : bp.md ? 7 : 10,
+                                backgroundColor: '#fff',
+                                borderWidth: 1,
+                                borderColor: '#dce3d2',
+                                borderRadius: 4,
+                                marginTop: idx ? 8 : 0,
+                                ...web({ boxShadow: '0 2px 2px #1f290c04' }),
                               }}
                             >
-                              {lead.sub}
-                            </T>
-                            {lead.tag && (
-                              <View
+                              <T style={{ color: '#191e16', fontWeight: '600', fontSize: bp.sm ? rem(0.55) : bp.md ? rem(0.59) : rem(0.68) }}>
+                                {lead.name}
+                              </T>
+                              <T
                                 style={{
-                                  alignSelf: 'flex-start',
-                                  marginTop: 9,
-                                  backgroundColor: '#f1f6e8',
-                                  paddingVertical: bp.sm ? 3 : 4,
-                                  paddingHorizontal: bp.sm ? 3 : 5,
-                                  borderRadius: 3,
+                                  fontSize: bp.sm ? rem(0.49) : bp.md ? rem(0.55) : rem(0.6),
+                                  color: '#77836a',
+                                  marginTop: 5,
+                                  lineHeight: bp.sm ? rem(0.49) * 1.5 : undefined,
                                 }}
                               >
-                                <T style={{ color: '#657b40', fontSize: bp.sm ? rem(0.48) : rem(0.55) }}>{lead.tag}</T>
-                              </View>
-                            )}
-                          </View>
-                        ))}
-                      </View>
-                    ))}
+                                {lead.sub}
+                              </T>
+                              {lead.tag && (
+                                <View
+                                  style={{
+                                    alignSelf: 'flex-start',
+                                    marginTop: 9,
+                                    backgroundColor: '#f1f6e8',
+                                    paddingVertical: bp.sm ? 3 : 4,
+                                    paddingHorizontal: bp.sm ? 3 : 5,
+                                    borderRadius: 3,
+                                  }}
+                                >
+                                  <T style={{ color: '#657b40', fontSize: bp.sm ? rem(0.48) : rem(0.55) }}>{lead.tag}</T>
+                                </View>
+                              )}
+                            </View>
+                          ))}
+                        </View>
+                      );
+                    })}
                   </View>
                 )}
 
@@ -456,11 +639,14 @@ export function CrmSection() {
                         </T>
                       ))}
                     </View>
-                    {CLIENTS.map((row) => (
-                      <View key={row[0]} style={{ flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: '#e5e9dd' }}>
+                    {(isLive
+                      ? liveMessages.slice(0, 6).map((m) => [m.pushName, `WhatsApp, ${m.formattedTime}`, m.text.slice(0, 42)])
+                      : CLIENTS
+                    ).map((row, rIdx) => (
+                      <View key={`${row[0]}-${rIdx}`} style={{ flexDirection: 'row', borderBottomWidth: 1, borderBottomColor: '#e5e9dd' }}>
                         {row.map((cell, ci) => (
                           <T
-                            key={cell}
+                            key={`${ci}-${cell}`}
                             style={{
                               flex: 1,
                               paddingVertical: 12,
@@ -584,4 +770,3 @@ export function CrmSection() {
     </Section>
   );
 }
-
