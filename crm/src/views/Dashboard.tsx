@@ -13,6 +13,8 @@ import { FinKpis } from './Finance';
 import { DayModal, KIND, MiniCalendar, evColor, type Ev } from './Calendar';
 import { NotifRow, target } from './Inbox';
 import { reais } from '../lib/money';
+import { AwaitingSection, LeadsHome } from './LeadBits';
+import { useLeadInsights } from '../lib/leadsignals';
 import { addDaysYmd, diaCurto, mesLongo, monthEnd, monthStart, spHm, spYmd, weekStart } from '../lib/tz';
 
 const DIAS = ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado'];
@@ -63,8 +65,13 @@ function AdminHome() {
   const semana = evs.rows.filter((e) => { const d = spYmd(e.starts_at); return d >= ws && d <= we && !e.done && (e.kind === 'reuniao' || e.kind === 'acompanhamento'); }).sort((a, b) => a.starts_at.localeCompare(b.starts_at));
   const contas = entries.rows.filter((e) => e.type === 'pagar' && !e.cancelled && e.status !== 'pago' && e.due_date <= monthEnd(mes) && (e.due_date >= mes || e.due_date < hoje)).sort((a, b) => a.due_date.localeCompare(b.due_date));
   const unreadIds = new Set(u.unread.map((n) => n.id));
+  const { interest } = useLeadInsights(db.leads);
   return (
     <>
+      <div className="homeleads">
+        <AwaitingSection />
+        <LeadsHome interest={interest} />
+      </div>
       <FinKpis s={s} mesLabel={mesLongo(mes)} compact />
       <div className="homegrid">
         <div className="card">
@@ -131,10 +138,11 @@ export default function Dashboard() {
   const isAdmin = can.admin(me);
   const team = db.team.filter((p) => p.active && p.id !== me.id);
 
-  const ativos = db.leads.filter((l) => !['fechado', 'perdido'].includes(l.estagio));
+  const ativos = db.leads.filter((l) => !l.removido && !['fechado', 'perdido'].includes(l.estagio));
   const mes = today().slice(0, 7);
   const fechados = db.leads.filter((l) => l.estagio === 'fechado' && l.updatedAt.startsWith(mes));
-  const novos = db.leads.filter((l) => !l.lido);
+  const novos = db.leads.filter((l) => !l.lido && !l.removido);
+  const esperando = new Set(db.convs.filter((c) => c.awaiting === 'nos' && c.lead_id && !db.leads.find((l) => l.id === c.lead_id)?.removido).map((c) => c.lead_id)).size;
 
   const resumo = !hoje.length && !atras.length
     ? 'Nenhuma task para você hoje.'
@@ -146,7 +154,7 @@ export default function Dashboard() {
         <div style={{ position: 'relative' }}>
           <small className="hero-d">{(DIAS[now.getDay()] + ', ' + now.getDate() + ' de ' + MONTHS[now.getMonth()]).replace(/^./, (c) => c.toUpperCase())}</small>
           <h2>{greeting(now)}, {firstName(me)}!</h2>
-          <p>{resumo}{isAdmin && novos.length ? ` E tem ${novos.length} lead${novos.length > 1 ? 's' : ''} novo${novos.length > 1 ? 's' : ''} esperando resposta.` : ''}</p>
+          <p>{resumo}{isAdmin && esperando ? ` ${esperando === 1 ? 'Tem 1 lead esperando' : `Tem ${esperando} leads esperando`} a nossa resposta.` : isAdmin && novos.length ? ` E tem ${novos.length} lead${novos.length > 1 ? 's' : ''} novo${novos.length > 1 ? 's' : ''}.` : ''}</p>
           <div className="acts">
             <button className="btn lime" onClick={() => go('tasks')}><Ico n="task" s={16} /> Minhas tasks</button>
             {isAdmin && <button className="btn" onClick={() => go('leads')}><Ico n="inbox" s={16} /> Ver leads</button>}

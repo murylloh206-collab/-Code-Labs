@@ -26,6 +26,7 @@ export function target(n: Notif): [View, string | undefined] {
   switch (n.link_type) {
     case 'lead': return ['leads', n.link_id || undefined];
     case 'conversa': return ['leads', n.link_id ? 'conversa:' + n.link_id : undefined];
+    case 'contato': return ['whatsapp', n.link_id || undefined];
     case 'reuniao': return ['reunioes', n.link_id || undefined];
     case 'evento': return ['calendario', n.link_id || undefined];
     case 'despesa': return ['financeiro', n.link_id ? 'despesa:' + n.link_id : undefined];

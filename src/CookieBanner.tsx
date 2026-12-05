@@ -63,8 +63,9 @@ export function CookieBanner({
     });
   }, [categories, visible]);
 
-  // Quando o banner já foi respondido e está fechado, exibe o selo flutuante permanente de governança LGPD
-  if (!visible) {
+  // Banner fechado: nada flutuando na tela. As escolhas ficam no link "Cookies" do rodapé (página /cookies/).
+  if (!visible) return null;
+  if (false) {
     const activeCount = [categories.functional, categories.analytics, categories.marketing].filter(Boolean).length;
     const statusLabel = activeCount === 0 ? 'Apenas essenciais' : activeCount === 3 ? 'Todos ativos' : `${activeCount + 1}/4 ativos`;
     return (

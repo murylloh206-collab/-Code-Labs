@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CLoader, Ico } from '../icons';
-import { Field, Empty } from '../components';
+import { Field, Empty, Modal } from '../components';
 import { useNav } from '../App';
 import { actions, toast, useDb } from '../lib/store';
 import { api } from '../lib/api';
@@ -72,6 +72,7 @@ function Studio({ initial, onBack }: { initial: DocData; onBack: () => void }) {
   const [entrada, setEntrada] = useState(50);
   const [prazo, setPrazo] = useState(30);
   const [exporting, setExporting] = useState(false);
+  const [perguntar, setPerguntar] = useState(false);
   const lead = db.leads.find((l) => l.id === doc.leadId);
   const ctx = useCallback((l?: Lead) => ({ lead: l, empresa: db.settings.empresa, valor: Number(valor.replace(/\./g, '').replace(',', '.')) || 0, entrada, prazo }), [db.settings.empresa, valor, entrada, prazo]);
 
@@ -100,17 +101,34 @@ function Studio({ initial, onBack }: { initial: DocData; onBack: () => void }) {
       const html = await renderDoc(doc, db.settings.empresa);
       actions.saveDoc(doc);
       const r = await api.savePdf(html, pdfName(doc));
-      if (r.ok) { toast('PDF gerado!'); if (lead && ['novo', 'conversando'].includes(lead.estagio) && doc.kind === 'proposta' && confirm('Marcar o lead como "Proposta enviada"?')) actions.moveLead(lead.id, 'proposta'); }
+      if (r.ok) { toast('PDF gerado!'); if (lead && doc.kind === 'proposta' && !doc.enviadaEm) setPerguntar(true); }
       else if (!('canceled' in r && r.canceled)) toast('Não consegui gerar o PDF. ' + ((r as { error?: string }).error || ''), 'erro');
     } finally { setExporting(false); }
+  };
+
+  /** Proposta enviada ao cliente: fica registrada no documento e no lead, e avança a etapa (ou vira sugestão). */
+  const registrarEnvio = () => {
+    if (!lead) return;
+    const d = { ...doc, enviadaEm: new Date().toISOString() };
+    setDoc(d); actions.saveDoc(d); setPerguntar(false);
+    const moveu = actions.registerProposal(lead.id, doc.titulo || 'Proposta comercial');
+    toast(moveu ? 'Envio registrado. O lead foi para "Proposta enviada".' : 'Envio registrado no histórico do lead.');
   };
 
   return (
     <>
       <div className="ph">
         <div><button className="btn gh sm" onClick={onBack} style={{ marginLeft: -10 }}><Ico n="arrow" s={14} style={{ transform: 'rotate(180deg)' }} /> Todos os documentos</button><h1>{DOC_KINDS.find((k) => k.id === doc.kind)?.label}</h1><p>Texto já escrito no padrão <Cd />. Ajuste o que quiser e veja o PDF ao lado.</p></div>
-        <div className="acts"><button className="btn" onClick={save}><Ico n="check" s={16} /> Salvar rascunho</button><button className="btn pri" onClick={exportPdf} disabled={exporting}><Ico n="down" s={16} /> {exporting ? 'Gerando…' : 'Gerar PDF'}</button></div>
+        <div className="acts">
+          {doc.kind === 'proposta' && lead && (doc.enviadaEm
+            ? <span className="chip g" title="Envio registrado no lead"><Ico n="check" s={12} /> Enviada em {new Date(doc.enviadaEm).toLocaleDateString('pt-BR')}</span>
+            : <button className="btn" onClick={registrarEnvio} title="Registra no lead que a proposta foi enviada ao cliente"><Ico n="send" s={16} /> Registrar envio ao cliente</button>)}
+          <button className="btn" onClick={save}><Ico n="check" s={16} /> Salvar rascunho</button><button className="btn pri" onClick={exportPdf} disabled={exporting}><Ico n="down" s={16} /> {exporting ? 'Gerando…' : 'Gerar PDF'}</button></div>
       </div>
+      {perguntar && lead && <Modal title="A proposta foi enviada ao cliente?" onClose={() => setPerguntar(false)} foot={<><button className="btn" onClick={() => setPerguntar(false)}>Ainda não</button><button className="btn pri" onClick={registrarEnvio}><Ico n="send" s={15} /> Sim, registrar envio</button></>}>
+        <p>Registrar o envio coloca a proposta no histórico de <b>{lead.empresa}</b>{lead.estagioManual ? ' e sugere a etapa "Proposta enviada" (a etapa atual foi escolhida à mão).' : ' e move o lead para "Proposta enviada".'}</p>
+        <p className="mut" style={{ fontSize: 13 }}>Se ainda vai mandar, use depois o botão “Registrar envio ao cliente”.</p>
+      </Modal>}
       <div className="studio">
         <div className="editor">
           <div className="sec">

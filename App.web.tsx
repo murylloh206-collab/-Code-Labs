@@ -52,6 +52,20 @@ export default function App() {
     }
   }, []);
 
+  // /#cookies (vindo da página /cookies/) abre o painel de preferências
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const check = () => {
+      if (window.location.hash === '#cookies') {
+        setCookieBannerVisible(true);
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    };
+    check();
+    window.addEventListener('hashchange', check);
+    return () => window.removeEventListener('hashchange', check);
+  }, []);
+
   // Metadados, favicon da logo e estilo base do documento
   useEffect(() => {
     if (typeof document === 'undefined') return;

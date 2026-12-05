@@ -193,6 +193,29 @@ Ele cria: vendas, lançamentos, pagamentos e despesas fixas; reuniões e calend�
 
 Regras: a assinatura `X-Hub-Signature-256` é conferida em todo evento; mensagens repetidas são ignoradas pelo id da Meta; contato novo que escreve vira lead (origem instagram); a resposta só sai quando alguém clica em Enviar e só dentro da janela de 24 h.
 
+## WhatsApp pela API oficial da Meta (Cloud API) — recomendado
+
+Sem servidor próprio e sem QR code: a Meta entrega as mensagens direto na função do Supabase.
+
+1. **No painel da Meta** (developers.facebook.com → seu app → WhatsApp → Configuração da API), anote o **ID do número de telefone**.
+2. **Token permanente**: em business.facebook.com → Configurações do negócio → Usuários do sistema, crie um usuário (Admin), adicione o app e o número, e gere um token com `whatsapp_business_messaging` e `whatsapp_business_management` (validade: nunca). O token temporário do painel vence em 24 h.
+3. **Chave secreta do app**: Configurações do app → Básico → Chave secreta do app.
+4. **Segredos no Supabase**:
+   ```
+   npx supabase secrets set WA_PROVIDER=meta WA_NUMBER=5519995952224 WA_WEBHOOK_TOKEN=uma-frase-sem-espacos
+   npx supabase secrets set META_WA_TOKEN=token-permanente META_WA_PHONE_ID=id-do-numero META_APP_SECRET=chave-secreta-do-app
+   # opcional: modelo padrão para quem não escreveu nas últimas 24 h
+   npx supabase secrets set META_WA_TEMPLATE=nome_do_modelo META_WA_TEMPLATE_LANG=pt_BR
+   ```
+5. **Publicar**: `npx supabase functions deploy whatsapp-webhook --no-verify-jwt` e `npx supabase functions deploy whatsapp-send`.
+6. **Webhook na Meta** (WhatsApp → Configuração): URL de callback `https://SEU-PROJETO.supabase.co/functions/v1/whatsapp-webhook` (sem `?token`), token de verificação = `WA_WEBHOOK_TOKEN`. Clique em **Verificar e salvar** e assine o campo **messages** (e **smb_message_echoes**, se o número também fica no app WhatsApp Business).
+7. Deixe o app no modo **Ativo** (Live). Se as mensagens não chegarem, ligue o app à conta do WhatsApp: `POST https://graph.facebook.com/v25.0/ID_DA_CONTA_WHATSAPP/subscribed_apps` com o token.
+
+Regras da API oficial que o CRM já segue:
+- Responder é livre por **24 h** depois da última mensagem do cliente. Fora disso (ou para quem nunca escreveu), a conversa mostra o envio de **modelo aprovado** (o `hello_world` vem pronto, em inglês; crie os seus no Gerenciador do WhatsApp).
+- A Meta não deixa importar contatos nem conversas antigas: elas aparecem a partir das próximas mensagens.
+- Celular com o 9 ou sem o 9 cai na mesma conversa.
+
 ## WhatsApp no CRM (Evolution API ou Z-API)
 
 Número da empresa: **(19) 99595-2224** (WhatsApp Business). Gateway não oficial: funciona lendo o QR code, como o WhatsApp Web. Evite mandar mensagens em massa para quem não conhece a empresa, para o número não ser bloqueado.
@@ -209,14 +232,38 @@ Número da empresa: **(19) 99595-2224** (WhatsApp Business). Gateway não oficia
    # ou Z-API (e WA_PROVIDER=zapi)
    supabase secrets set ZAPI_INSTANCE=... ZAPI_TOKEN=... ZAPI_CLIENT_TOKEN=...
    ```
-3. **Publicar as funções**
+3. **Banco**: rode `supabase-v4-whatsapp.sql` no SQL Editor (depois do `supabase-v3.sql`).
+4. **Publicar as funções**
    ```
    supabase functions deploy whatsapp-webhook --no-verify-jwt
    supabase functions deploy whatsapp-send
+   supabase functions deploy whatsapp-sync
    ```
-4. **Webhook no gateway**: `https://SEU-PROJETO.supabase.co/functions/v1/whatsapp-webhook?token=WA_WEBHOOK_TOKEN`
+5. **Webhook no gateway**: `https://SEU-PROJETO.supabase.co/functions/v1/whatsapp-webhook?token=WA_WEBHOOK_TOKEN`
    - Evolution: eventos `MESSAGES_UPSERT`, `MESSAGES_UPDATE` e `SEND_MESSAGE`.
    - Z-API: "Ao receber" e "Status da mensagem".
-5. Em **Ajustes**, o cartão WhatsApp deve mostrar "conectado".
+6. Em **Ajustes**, o cartão WhatsApp deve mostrar "conectado".
+7. Na aba **WhatsApp**, clique em **Sincronizar** para trazer todos os contatos e as últimas 60 mensagens de cada conversa.
 
-Como funciona: quem escreve pela primeira vez vira lead (origem WhatsApp); se o número já está em um lead (com ou sem o 9), a conversa entra nele. Grupos são ignorados. Mensagens repetidas não duplicam. O que você manda pelo celular também aparece no CRM. A resposta só sai quando alguém clica em enviar.
+Como funciona: todo contato aparece na aba **WhatsApp**, classificado por tipo (Novo cliente, Orçamento, Cliente ativo, Suporte, Fornecedor/parceiro, Outros) e interesse (Quente, Morno, Frio). Só vira lead sozinho quem é *Novo cliente* ou *Orçamento* (no histórico importado, só quem falou nos últimos 30 dias); os outros viram lead pelo botão **Virar lead**. O tipo pode ser trocado à mão e fica fixo. Se o número já está em um lead (com ou sem o 9), a conversa entra nele. Dá para responder qualquer contato e abrir **Nova conversa** com um número, tudo pelo número da empresa, sem o celular por perto (o WhatsApp desconecta aparelhos vinculados se o celular ficar uns 14 dias sem abrir o app). A Evolution do grupo de ofertas pode ser a mesma: o CRM ignora as outras instâncias. Grupos são ignorados. Mensagens repetidas não duplicam. O que você manda pelo celular também aparece no CRM. A resposta só sai quando alguém clica em enviar.
+
+## Versão 5: leads para o dia a dia de vendas
+
+### Ligar (uma vez)
+1. No SQL Editor do Supabase, rode **`supabase-v5-leads.sql`** (depois do `supabase-v4-whatsapp.sql`; pode rodar de novo).
+2. Publique as funções desta versão:
+   ```
+   supabase functions deploy whatsapp-webhook --no-verify-jwt
+   supabase functions deploy whatsapp-sync
+   supabase functions deploy whatsapp-send
+   ```
+3. Em **Ajustes → WhatsApp → Mensagens automáticas do WhatsApp Business**, cole a saudação e a mensagem de ausência do celular. Elas não contam como resposta da equipe.
+
+### Onde fica cada coisa
+- **Início → Aguardando nossa resposta**: quem escreveu algo que pede resposta depois da nossa última resposta de verdade, os mais antigos primeiro. **Responder agora** abre a conversa certa. Sai da lista quando a resposta é enviada com sucesso ou com **Marcar como resolvido**; volta se o cliente pedir resposta de novo. Ler a conversa e mensagem automática não tiram da lista.
+- **Início → Leads em andamento** e **Leads**: foto do WhatsApp, nome, loja e telefone. Sem nome, o card mostra **Adicionar nome** (o nome salvo pela equipe vale em todo o CRM e não é trocado pela sincronização). Sem foto, iniciais da loja ou do nome; sem nada, avatar neutro.
+- **Marcar como lead / Remover dos leads**: no card e na conversa (Leads) e no topo da conversa (WhatsApp). Remover guarda contato, conversa e anotações, e o lead não volta sozinho se mandar mensagem. Os removidos ficam em **Leads → Removidos**.
+- **Temperatura** (Quente, Morno, Frio, Sem dados suficientes): lida na conversa, com o motivo ao lado. **Corrigir** fixa à mão; **Voltar ao automático** devolve para a leitura da conversa. Silêncio sozinho não esfria o lead.
+- **Etapa**: muda sozinha só com ação registrada no CRM (ex.: **Documentos → Registrar envio ao cliente** numa proposta, ou a primeira resposta enviada pelo CRM leva de Novo para Conversando). O que a conversa indica aparece como **Sugestão** (Aceitar/Ignorar). Etapa escolhida à mão não muda sozinha.
+
+Testes das regras: `node --test scripts/test-leads.mjs`.

@@ -25,13 +25,15 @@ import Meetings from './views/Meetings';
 import Calendar, { type Ev } from './views/Calendar';
 import Finance from './views/Finance';
 import Inbox from './views/Inbox';
+import WhatsApp from './views/WhatsApp';
 import Catalog, { ClientApp } from './views/Catalog';
 import Player from './present/Player';
 import { closePresentation, usePresenting } from './lib/presenter';
 import { getRows, startLive, stopLive, useUnread } from './lib/live';
 import { toast } from './lib/store';
+import { stopSignals } from './lib/leadsignals';
 
-export type View = 'inicio' | 'caixa' | 'reunioes' | 'calendario' | 'financeiro' | 'clientes' | 'tasks' | 'leads' | 'instagram' | 'docs' | 'metricas' | 'simulacao' | 'cofre' | 'equipe' | 'atualizacoes' | 'ajustes';
+export type View = 'inicio' | 'caixa' | 'reunioes' | 'calendario' | 'financeiro' | 'clientes' | 'tasks' | 'leads' | 'whatsapp' | 'instagram' | 'docs' | 'metricas' | 'simulacao' | 'cofre' | 'equipe' | 'atualizacoes' | 'ajustes';
 type Nav = { go: (v: View, arg?: string) => void; arg: string | null; clearArg: () => void };
 const NavCtx = createContext<Nav>({ go: () => {}, arg: null, clearArg: () => {} });
 export const useNav = () => useContext(NavCtx);
@@ -43,6 +45,7 @@ const ITEMS: Item[] = [
   { id: 'tasks', label: 'Tasks', icon: 'task', who: 'all' },
   { id: 'calendario', label: 'Calendário', icon: 'cal', who: 'admin' },
   { id: 'leads', label: 'Leads', icon: 'inbox', who: 'admin', group: 'Vendas' },
+  { id: 'whatsapp', label: 'WhatsApp', icon: 'chat', who: 'admin' },
   { id: 'reunioes', label: 'Reuniões', icon: 'present', who: 'admin' },
   { id: 'clientes', label: 'Clientes · Catálogo', icon: 'build', who: 'admin' },
   { id: 'metricas', label: 'Métricas do site', icon: 'chart', who: 'admin' },
@@ -78,7 +81,7 @@ function Shell({ me }: { me: Profile }) {
   const dbRef = useRef(db); dbRef.current = db;
 
   const go = useCallback((v: View, a?: string) => { setView(v); setArg(a ?? null); setMenu(false); }, []);
-  useEffect(() => { void loadAll(); return () => { resetStore(); lock(); }; }, []);
+  useEffect(() => { void loadAll(); return () => { resetStore(); stopSignals(); lock(); }; }, []);
   useEffect(() => {
     if (!splash) return; sessionStorage.setItem('crm-intro', '1');
     const a = setTimeout(() => setOut(true), 1500), b = setTimeout(() => setSplash(false), 2200);
@@ -139,7 +142,7 @@ function Shell({ me }: { me: Profile }) {
 
   const items = ITEMS.filter((it) => allowed(it, me));
   const cur = items.find((i) => i.id === view) ? view : 'inicio';
-  const novos = db.leads.filter((l) => !l.lido).length;
+  const novos = db.leads.filter((l) => !l.lido && !l.removido).length;
   const minhas = db.tasks.filter((t) => t.assignee === me.id && t.status === 'todo' && t.due_date <= new Date().toISOString().slice(0, 10)).length;
   const dark = db.settings.theme === 'escuro';
 
@@ -195,6 +198,7 @@ function Shell({ me }: { me: Profile }) {
             {cur === 'clientes' && <Catalog />}
             {cur === 'tasks' && <Tasks />}
             {cur === 'leads' && <Leads />}
+            {cur === 'whatsapp' && <WhatsApp />}
             {cur === 'instagram' && <Instagram />}
             {cur === 'docs' && <Docs />}
             {cur === 'metricas' && <Metrics />}

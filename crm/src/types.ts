@@ -20,8 +20,23 @@ export type Lead = {
   remoteId?: string;
   createdAt: string;
   updatedAt: string;
+  /** rótulo para mostrar em qualquer tela: loja > nome da pessoa > nome do WhatsApp > telefone (calculado) */
   empresa: string;
+  /** nome da loja/empresa salvo pela equipe ou pelo site (pode estar vazio) */
+  loja: string;
+  /** nome da pessoa salvo pela equipe ou pelo site (pode estar vazio) */
   contato: string;
+  /** nome e foto do perfil do WhatsApp/Instagram (vêm do contato ligado ao lead) */
+  waNome?: string;
+  foto?: string;
+  /** fora da lista de leads (contato e histórico continuam guardados) */
+  removido?: boolean;
+  /** a etapa foi escolhida à mão: o CRM só sugere, não muda sozinho */
+  estagioManual?: boolean;
+  /** sugestão de etapa que a equipe descartou (não volta a aparecer) */
+  sugIgnorada?: string;
+  /** proposta registrada como enviada pelo CRM */
+  propostaEnviadaEm?: string;
   whatsapp: string;
   email: string;
   cidade: string;
@@ -79,6 +94,8 @@ export type DocData = {
   closing: boolean;
   criadoEm: string;
   atualizadoEm: string;
+  /** proposta registrada como enviada ao cliente */
+  enviadaEm?: string;
 };
 
 export type Empresa = { nome: string; razao: string; cnpj: string; cidade: string; whatsapp: string; email: string; instagram: string; responsavel: string; site: string };
@@ -89,8 +106,16 @@ export type Settings = {
   intro: boolean;
 };
 
+/** Conversa de um canal (WhatsApp/Instagram) ligada a um lead, com o estado de resposta. */
+export type Conv = {
+  id: string; lead_id: string | null; channel: string; external_id: string; display_name: string; picture_url: string;
+  awaiting: '' | 'nos' | 'cliente'; awaiting_since: string | null; awaiting_preview: string; last_reply_at: string | null;
+  last_message_at: string | null; unread: number;
+};
+
 export type Db = {
   leads: Lead[];
+  convs: Conv[];
   posts: Post[];
   docs: DocData[];
   tasks: Task[];

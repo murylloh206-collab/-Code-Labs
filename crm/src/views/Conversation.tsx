@@ -6,7 +6,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { Empty, Field, Modal } from '../components';
 import { Ico } from '../icons';
-import { toast, useDb } from '../lib/store';
+import { actions, nomeLead, toast, useDb } from '../lib/store';
 import { errMsg, getConn, sb } from '../lib/supa';
 import { rpc } from '../lib/live';
 import { loadSignals } from '../lib/leadsignals';
@@ -15,7 +15,7 @@ import { fmtPhone } from '../lib/util';
 import type { Lead } from '../types';
 import type { Interesse } from '../lib/interest';
 
-type Msg = { id: string; lead_id: string; identity_id: string | null; channel: string; direction: 'in' | 'out'; sender_name: string; body: string; status: string; error: string; external_id: string | null; created_at: string; attempts: number };
+type Msg = { id: string; lead_id: string; identity_id: string | null; channel: string; direction: 'in' | 'out'; sender_name: string; body: string; status: string; error: string; external_id: string | null; created_at: string; attempts: number; is_auto?: boolean };
 type Ident = { id: string; channel: string; external_id: string; display_name: string; username: string; lead_id: string | null };
 const CANAL: Record<string, { label: string; icon: string }> = { instagram: { label: 'Instagram', icon: 'insta' }, whatsapp: { label: 'WhatsApp', icon: 'chat' }, site: { label: 'Site', icon: 'link' }, email: { label: 'E-mail', icon: 'mail' }, manual: { label: 'Registro manual', icon: 'edit' } };
 const STATUS: Record<string, string> = { recebida: 'Recebida', pendente: 'Aguardando envio', enviando: 'Enviando…', enviada: 'Enviada', entregue: 'Entregue', lida: 'Lida', falhou: 'Não foi enviada' };
@@ -65,10 +65,10 @@ export default function Conversation({ lead, interest, full }: { lead: Lead; int
   }, [lead.id]); // eslint-disable-line
   useEffect(() => { const l = endRef.current?.parentElement; if (l) l.scrollTop = l.scrollHeight; }, [msgs?.length]); // rola só a lista, nunca a página
 
-  const nome = lead.contato ? lead.contato.split(' ')[0] : '';
+  const nome = nomeLead(lead) ? nomeLead(lead).split(' ')[0] : '';
   const sugestoes = [
     interest?.proximo?.includes('proposta') ? `Oi${nome ? ' ' + nome : ''}! Preparei a proposta com o que conversamos. Posso te mandar agora?` : '',
-    interest?.nivel === 'reuniao' ? `Oi${nome ? ' ' + nome : ''}! Que tal uma demonstração rápida? Tenho horário amanhã às 10h ou às 15h.` : '',
+    interest?.proximo.includes('reunião') ? `Oi${nome ? ' ' + nome : ''}! Que tal uma demonstração rápida? Tenho horário amanhã às 10h ou às 15h.` : '',
     `Oi${nome ? ' ' + nome : ''}! Passando para saber se ficou alguma dúvida.`,
     'Obrigado pelo retorno! Vou te mandar os detalhes em seguida.',
   ].filter(Boolean);
@@ -91,14 +91,14 @@ export default function Conversation({ lead, interest, full }: { lead: Lead; int
         }
         const ch = retry?.channel || canal;
         const r = await callFn(FN[ch] || 'instagram-send', { message_id: id });
-        if (!r.ok) toast(r.error || 'Não consegui enviar.', 'erro'); else if (r.status === 'enviada') toast('Mensagem enviada.');
+        if (!r.ok) toast(r.error || 'Não consegui enviar.', 'erro'); else if (r.status === 'enviada') { toast('Mensagem enviada.'); actions.autoStage(lead.id, 'conversando', 'a equipe respondeu pelo CRM'); }
       }
     } catch (e) { toast(errMsg(e), 'erro'); }
     setBusy(false); void load(); void loadSignals(true);
   };
 
   const canais = [...new Set([...(lead.whatsapp ? ['whatsapp'] : []), ...idents.map((i) => i.channel).filter((c) => FN[c]), 'manual'])];
-  const nomeCli = lead.contato || lead.empresa;
+  const nomeCli = nomeLead(lead) || lead.empresa;
   const enter = (e: React.KeyboardEvent) => { if (e.key === 'Enter' && !e.shiftKey && (e.ctrlKey || e.metaKey || full)) { e.preventDefault(); void send(); } };
   let dia = '';
   return (
@@ -115,7 +115,7 @@ export default function Conversation({ lead, interest, full }: { lead: Lead; int
             <React.Fragment key={m.id}>
               {novoDia && <div className="conv-day"><span>{d}</span></div>}
               <div className={'bub ' + (m.direction === 'in' ? 'b-in' : 'b-out') + (m.status === 'falhou' ? ' fail' : '') + (m.channel === 'manual' ? ' man' : '')}>
-                <div className="bub-h"><Ico n={CANAL[m.channel]?.icon || 'chat'} s={11} />{CANAL[m.channel]?.label || m.channel}{m.direction === 'in' ? ` · ${m.sender_name || nomeCli}` : ''}</div>
+                <div className="bub-h"><Ico n={CANAL[m.channel]?.icon || 'chat'} s={11} />{CANAL[m.channel]?.label || m.channel}{m.direction === 'in' ? ` · ${m.sender_name || nomeCli}` : ''}{m.is_auto ? ' · automática (não conta como resposta)' : ''}</div>
                 <p>{m.body}</p>
                 <div className="bub-s"><time>{dataHoraBR(m.created_at).slice(-5)}</time>
                   {m.direction === 'out' && m.channel !== 'manual' && <span className={'tick ' + m.status} title={STATUS[m.status] || m.status}>{TICK[m.status] || STATUS[m.status] || m.status}</span>}

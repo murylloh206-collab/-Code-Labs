@@ -1,77 +1,80 @@
 /**
- * Interesse do lead, por regras explicáveis (sem IA).
- * O interesse é separado da etapa de venda. Cada classificação mostra os sinais e a data.
- * O texto das mensagens é tratado só como dado: procuramos palavras, não seguimos instruções.
+ * Temperatura e sugestão de etapa do lead, lidas na conversa (regras explicáveis, sem IA).
+ * A temperatura é separada da etapa de venda: um lead pode estar "Quente" ainda em "Novo",
+ * ou "Morno" depois de receber a proposta.
+ * O texto das mensagens é tratado só como dado: procuramos expressões, não seguimos instruções.
  */
-import type { Lead } from '../types';
-import { addDaysYmd, dataBR, spYmd } from './tz';
+import { STAGES, type Lead, type Stage } from '../types';
+import { asTemp, classifyTemperature, normTxt, TEMP, type Temp, type TMsg } from '../../supabase/functions/_shared/temperature';
+import { dataBR, dataHoraBR } from './tz';
 
-export type Nivel = 'alto' | 'medio' | 'baixo' | 'reuniao' | 'aguardando' | 'sem_retorno' | 'recusou';
-export type Sinal = { texto: string; em: string };
-export type Interesse = { nivel: Nivel; rotulo: string; motivo: string; proximo: string; sinais: Sinal[]; em: string; manual?: boolean; travado?: boolean };
-export type Msg = { direction: 'in' | 'out'; body: string; created_at: string };
+export { TEMP };
+export type { Temp };
+export type Msg = TMsg & { status?: string; channel?: string };
 export type Reuniao = { starts_at: string; status: string; outcome: string | null; follow_up_at: string | null; next_step?: string };
+export type Interesse = { temp: Temp; rotulo: string; cor: string; motivo: string; proximo: string; em: string | null; manual: boolean; auto: { temp: Temp; motivo: string } };
+export type Sugestao = { estagio: Stage; motivo: string; chave: string };
 
-export const NIVEL: Record<Nivel, { rotulo: string; cor: string; icone: string }> = {
-  alto: { rotulo: 'Interesse alto', cor: '#1f9d6b', icone: 'flame' },
-  medio: { rotulo: 'Interesse médio', cor: '#e0a100', icone: 'spark' },
-  baixo: { rotulo: 'Interesse baixo', cor: '#5b8def', icone: 'clock' },
-  reuniao: { rotulo: 'Reunião a marcar', cor: '#7e3bed', icone: 'cal' },
-  aguardando: { rotulo: 'Aguardando decisão', cor: '#ff7a1a', icone: 'clock' },
-  sem_retorno: { rotulo: 'Sem retorno', cor: '#8a8794', icone: 'alert' },
-  recusou: { rotulo: 'Recusou', cor: '#e5484d', icone: 'x' },
-};
+const ix = (s: Stage) => STAGES.findIndex((x) => x.id === s);
+/** Só o que foi dito de verdade: mensagem da equipe que não saiu (pendente/falhou) não conta. */
+export const ditas = (msgs: Msg[]) => msgs.filter((m) => m.direction === 'in' || m.channel === 'manual' || !m.status || ['enviada', 'entregue', 'lida'].includes(m.status));
 
-const has = (t: string, re: RegExp) => re.test(t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase());
-const PAGAMENTO = /\b(prazos?|pagamentos?|pagar|parcel\w*|pix|boleto|cart[aoõ]o|quanto (custa|fica|sai|e)|valor(es)?|pre[cç]os?|or[cç]amentos?|descontos?|entrada|mensalidade)\b/;
-const REUNIAO = /\b(reuniao|marcar|agendar|demonstracao|apresentacao|conversar pessoalmente|chamada|call|video)\b/;
-const AGUARDA = /\b(socio|pensar|vou ver|vou avaliar|decidir|conversar com|te retorno|retorno depois|semana que vem|mes que vem)\b/;
-const RECUSA = /\b(nao tenho interesse|sem interesse|nao quero|nao vamos|desisti|ja fechei com|muito caro pra nos|nao e o momento|nao e pra agora)\b/;
-
-/** Classifica a partir de mensagens, reuniões e do próprio lead. */
-export function classify(l: Lead, msgs: Msg[], reunioes: Reuniao[], hoje = spYmd()): Interesse {
-  const sinais: Sinal[] = [];
-  const ins = msgs.filter((m) => m.direction === 'in').sort((a, b) => b.created_at.localeCompare(a.created_at));
-  const ultimaIn = ins[0];
-  const textoRecente = ins.slice(0, 5).map((m) => m.body).join(' \n ');
-  const notas = l.notas.filter((n) => n.kind === 'nota').slice(-5).map((n) => n.text).join(' \n ');
-  const tudo = `${textoRecente} \n ${notas} \n ${l.resumo}`;
-  const proxReuniao = reunioes.filter((r) => r.status === 'agendada').sort((a, b) => a.starts_at.localeCompare(b.starts_at))[0];
-  const ultimaReal = reunioes.filter((r) => r.status === 'realizada').sort((a, b) => b.starts_at.localeCompare(a.starts_at))[0];
-  const followAtrasado = (l.proximoContato && l.proximoContato < hoje) || reunioes.some((r) => r.follow_up_at && r.follow_up_at.slice(0, 10) < hoje && r.status !== 'cancelada' && r.outcome !== 'ganho' && r.outcome !== 'perdido');
-  const em = ultimaIn?.created_at || l.updatedAt;
-  const res = (nivel: Nivel, motivo: string, proximo: string): Interesse => ({ nivel, rotulo: NIVEL[nivel].rotulo, motivo, proximo, sinais, em });
-
-  if (l.estagio === 'perdido' || has(textoRecente, RECUSA)) {
-    sinais.push({ texto: l.estagio === 'perdido' ? 'Marcado como perdido' : 'Recusou na conversa', em });
-    return res('recusou', l.estagio === 'perdido' ? 'negócio marcado como perdido' : 'disse que não tem interesse agora', 'registrar o motivo e combinar um retorno futuro, se fizer sentido');
+function proximoPasso(estagio: Stage, temp: Temp): string {
+  switch (estagio) {
+    case 'novo': return temp === 'quente' ? 'enviar a proposta' : temp === 'morno' ? 'tirar as dúvidas e propor uma reunião' : temp === 'frio' ? 'registrar o motivo e combinar um retorno futuro' : 'fazer o primeiro contato e entender a necessidade';
+    case 'conversando': return temp === 'quente' ? 'enviar a proposta' : 'entender a necessidade e propor uma reunião';
+    case 'proposta': return temp === 'quente' ? 'fechar as condições' : 'confirmar se recebeu a proposta e tirar dúvidas';
+    case 'negociacao': return 'ajustar valor e prazo e fechar';
+    case 'fechado': return 'acompanhar a implantação';
+    case 'perdido': return 'registrar o motivo e combinar um retorno futuro';
   }
-  if (l.estagio === 'fechado') { sinais.push({ texto: 'Negócio fechado', em: l.updatedAt }); return res('alto', 'virou cliente', 'acompanhar a implantação'); }
-  if (proxReuniao) {
-    sinais.push({ texto: `Reunião marcada para ${dataBR(proxReuniao.starts_at)}`, em: proxReuniao.starts_at });
-    return res('alto', 'reunião marcada', 'preparar a apresentação');
-  }
-  if (ultimaReal && ultimaReal.outcome === 'sem_decisao') {
-    sinais.push({ texto: 'Reunião feita sem decisão', em: ultimaReal.starts_at });
-    if (followAtrasado) return res('sem_retorno', 'passou da data de acompanhamento', 'revisar o contato');
-    return res('aguardando', has(tudo, AGUARDA) ? 'vai conversar antes de decidir' : 'ainda está decidindo', 'retornar na data combinada');
-  }
-  if (followAtrasado && (!ultimaIn || ultimaIn.created_at.slice(0, 10) < (l.proximoContato || hoje))) {
-    sinais.push({ texto: 'Data de acompanhamento passou', em: l.proximoContato || hoje });
-    return res('sem_retorno', 'passou da data de acompanhamento', 'revisar o contato');
-  }
-  if (has(tudo, AGUARDA)) { sinais.push({ texto: 'Disse que vai pensar ou falar com outra pessoa', em }); return res('aguardando', has(tudo, /socio/) ? 'vai conversar com o sócio' : 'vai avaliar antes de decidir', 'retornar na data combinada'); }
-  if (has(textoRecente, PAGAMENTO) || l.estagio === 'negociacao') {
-    sinais.push({ texto: has(textoRecente, /prazo/) && has(textoRecente, /(pagamento|parcel|pix|boleto|valor|preco|quanto)/) ? 'Perguntou sobre prazo e pagamento' : 'Perguntou sobre valores ou pagamento', em });
-    return res('alto', has(textoRecente, /prazo/) && has(textoRecente, /(pagamento|parcel|pix|boleto)/) ? 'perguntou sobre prazo e pagamento' : 'perguntou sobre valores', l.estagio === 'proposta' || l.estagio === 'negociacao' ? 'tirar as dúvidas e fechar as condições' : 'enviar a proposta');
-  }
-  if (has(textoRecente, REUNIAO)) { sinais.push({ texto: 'Aceitou ou pediu demonstração', em }); return res('reuniao', 'aceitou ver a demonstração', 'combinar horário'); }
-  if (l.estagio === 'proposta') { sinais.push({ texto: 'Proposta enviada', em: l.updatedAt }); return res('medio', 'proposta enviada', 'confirmar se recebeu e tirar dúvidas'); }
-  if (ultimaIn && ultimaIn.created_at.slice(0, 10) >= addDaysYmd(hoje, -3)) { sinais.push({ texto: 'Respondeu nos últimos 3 dias', em: ultimaIn.created_at }); return res('medio', 'respondeu recentemente', 'entender a necessidade e propor uma reunião'); }
-  if (l.estagio === 'novo') { sinais.push({ texto: 'Lead novo, ainda sem conversa', em: l.createdAt }); return res('medio', 'acabou de chegar', 'fazer o primeiro contato'); }
-  sinais.push({ texto: 'Sem resposta recente', em });
-  return res('baixo', 'sem conversa recente', 'mandar uma mensagem de acompanhamento');
 }
 
-/** frase curta do jeito pedido: "Interesse alto · perguntou ... · próximo passo: ..." */
-export const frase = (i: Interesse) => `${i.rotulo} · ${i.motivo} · próximo passo: ${i.proximo}.`;
+/** Temperatura automática (conversa + reunião marcada no CRM) e a correção manual, se houver. */
+export function classify(l: Lead, msgs: Msg[], reunioes: Reuniao[], agora = new Date().toISOString()): Interesse {
+  const t = classifyTemperature(ditas(msgs));
+  let temp = t.temp, motivo = t.motivo, em = t.em;
+  // reunião marcada no CRM confirma o interesse (a não ser que o cliente tenha recusado depois)
+  const prox = reunioes.filter((r) => r.status === 'agendada' && r.starts_at >= agora).sort((a, b) => a.starts_at.localeCompare(b.starts_at))[0];
+  if (prox && !t.recusou) {
+    const r = `reunião marcada para ${dataBR(prox.starts_at)}`;
+    motivo = temp === 'quente' || temp === 'morno' ? `${motivo} e tem ${r}` : r.charAt(0).toUpperCase() + r.slice(1);
+    temp = 'quente'; em = em || prox.starts_at;
+  }
+  const auto = { temp, motivo };
+  const man = l.interesseManual && l.interesseManual.travado ? asTemp(l.interesseManual.nivel) : null;
+  if (man) {
+    const m = l.interesseManual!;
+    return { temp: man, rotulo: TEMP[man].rotulo, cor: TEMP[man].cor, motivo: m.motivo || 'Definido pela equipe', proximo: proximoPasso(l.estagio, man), em: m.em, manual: true, auto };
+  }
+  return { temp, rotulo: TEMP[temp].rotulo, cor: TEMP[temp].cor, motivo, proximo: proximoPasso(l.estagio, temp), em, manual: false, auto };
+}
+
+const RECUSA = /\b(nao tenho (mais )?interesse|sem interesse|desisti|ja fechei com|fechei com outr\w*|vou ficar com outr\w*|nao vamos (seguir|fechar|fazer)|nao quero mais)\b/;
+const FECHAR = /\b(vamos fechar|quero fechar|pode(mos)? fechar|fechado entao|bora fechar|quero contratar|vamos contratar|pode comecar|podemos comecar|manda o contrato|envia o contrato|pode mandar o contrato|ja fiz o pix|segue o comprovante|paguei a entrada)\b/;
+const NEGOCIA = /\b(desconto|parcel\w*|condic(ao|oes)|consegue (fazer|baixar|melhorar)|abaixar o valor|valor menor|melhorar o preco|em quantas vezes|negociar)\b/;
+const COMENTOU = /\b(recebi a proposta|vi a proposta|li a proposta|sobre a proposta|analisei a proposta|olhei a proposta|na proposta)\b/;
+
+/**
+ * Sugestão de etapa. A conversa só SUGERE (a equipe aceita ou ignora).
+ * Também vira sugestão uma ação registrada que não pôde mudar a etapa porque ela foi escolhida à mão.
+ */
+export function sugerirEtapa(l: Lead, msgs: Msg[]): Sugestao | null {
+  if (l.removido) return null;
+  const real = ditas(msgs).filter((m) => !m.is_auto && (m.body || '').trim()).sort((a, b) => a.created_at.localeCompare(b.created_at));
+  const ins = real.filter((m) => m.direction === 'in').slice(-6);
+  const cands: (Sugestao & { em: string })[] = [];
+  const ach = (re: RegExp) => [...ins].reverse().find((m) => re.test(normTxt(m.body)));
+  const add = (estagio: Stage, motivo: string, em: string) => cands.push({ estagio, motivo, em, chave: `${estagio}:${em}` });
+  const fim = ['fechado', 'perdido'].includes(l.estagio);
+  let h = ach(RECUSA); if (h && !fim) add('perdido', 'O cliente disse que não tem interesse', h.created_at);
+  h = ach(FECHAR); if (h && !fim) add('fechado', 'O cliente disse que quer fechar', h.created_at);
+  h = ach(NEGOCIA); if (h && l.estagio === 'proposta') add('negociacao', 'O cliente está negociando valor ou condição', h.created_at);
+  h = ach(COMENTOU); if (h && ix(l.estagio) < ix('proposta')) add('proposta', 'O cliente comentou a proposta', h.created_at);
+  cands.sort((a, b) => b.em.localeCompare(a.em));
+  if (l.propostaEnviadaEm && ix(l.estagio) < ix('proposta')) cands.push({ estagio: 'proposta', motivo: `Proposta enviada pelo CRM em ${dataHoraBR(l.propostaEnviadaEm)}`, em: l.propostaEnviadaEm, chave: `proposta:${l.propostaEnviadaEm}` });
+  const resp = real.filter((m) => m.direction === 'out' && m.channel !== 'manual').pop();
+  if (resp && l.estagio === 'novo' && ins.length) cands.push({ estagio: 'conversando', motivo: 'A equipe já respondeu o cliente', em: resp.created_at, chave: `conversando:${l.id}` });
+  const s = cands.find((c) => c.chave !== l.sugIgnorada && c.estagio !== l.estagio);
+  return s ? { estagio: s.estagio, motivo: s.motivo, chave: s.chave } : null;
+}

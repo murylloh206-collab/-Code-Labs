@@ -1,7 +1,7 @@
 {
   "name": "codelabs-crm",
   "productName": "CodeLabs CRM",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "CRM interno da <Code> Labs: login por pessoa, tasks, leads, métricas do site, simulação e cofre. Windows e tablet (Android).",
   "author": "<Code> Labs",
   "main": "electron/main.cjs",

@@ -11,6 +11,7 @@ import { checkForUpdate, updatesSupported, useUpdate } from '../lib/update';
 import { APP_VERSION, PLATFORM_LABEL, currentPlatform } from '../lib/version';
 import { UpdateAction, UpdateError, UpdateNotes, PermissionHelp } from '../UpdateNotice';
 import { ROLE_LABEL } from '../types';
+import { setSetting, useSetting } from '../lib/live';
 
 export default function Settings() {
   const db = useDb();
@@ -113,9 +114,9 @@ function WhatsAppCard() {
     <div className="card setup">
       <h3><Ico n="chat" s={18} /> WhatsApp<span className={'chip ' + tone} style={{ marginLeft: 'auto' }}>{label}</span></h3>
       <p className="mut" style={{ lineHeight: 1.55 }}>
-        {st.connected ? <>Número {st.account ? fmtPhone(st.account.replace(/^55/, '')) : ''} conectado pelo {st.provider === 'zapi' ? 'Z-API' : 'Evolution API'}. {st.last ? `Última mensagem recebida em ${new Date(st.last).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' })}.` : 'Nenhuma mensagem recebida ainda.'}</>
-          : st.configured ? 'O servidor está configurado, mas o número não está conectado no gateway. Abra o painel do gateway e leia o QR code com o WhatsApp Business do celular.'
-          : 'Conversas do WhatsApp entram no CRM pelo gateway (Evolution API ou Z-API). Quem escreve pela primeira vez vira lead com origem “WhatsApp”.'}
+        {st.connected ? <>Número {st.account ? fmtPhone(st.account.replace(/^55/, '')) : ''} conectado pela {st.provider === 'meta' ? 'API oficial da Meta' : st.provider === 'zapi' ? 'Z-API' : 'Evolution API'}. {st.last ? `Última mensagem recebida em ${new Date(st.last).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' })}.` : 'Nenhuma mensagem recebida ainda.'}</>
+          : st.configured ? (st.provider === 'meta' ? 'O servidor está configurado, mas a Meta recusou o token ou o ID do número. Confira META_WA_TOKEN e META_WA_PHONE_ID.' : 'O servidor está configurado, mas o número não está conectado no gateway. Abra o painel do gateway e leia o QR code com o WhatsApp Business do celular.')
+          : 'Conversas do WhatsApp entram no CRM pelo gateway (Evolution API ou Z-API). Quem demonstra interesse vira lead com origem “WhatsApp”; os outros contatos você marca como lead quando quiser.'}
         {st.error && <> {st.error}</>}
       </p>
       {!st.configured && <ol className="mut" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7 }}>
@@ -123,9 +124,29 @@ function WhatsAppCard() {
         <li>Salvar os segredos no Supabase e publicar <code>whatsapp-webhook</code> e <code>whatsapp-send</code>.</li>
         <li>No gateway, apontar o webhook para a função, com o token.</li>
       </ol>}
-      <small className="mut">Não é a API oficial da Meta: evite mandar mensagens em massa para quem não conhece a empresa, para o número não ser bloqueado.</small>
+      <small className="mut">{st.provider === 'meta' ? 'API oficial: responda à vontade por 24 h depois da última mensagem do cliente; fora disso, só com modelo aprovado.' : 'Não é a API oficial da Meta: evite mandar mensagens em massa para quem não conhece a empresa, para o número não ser bloqueado.'}</small>
       <button className="btn sm" style={{ alignSelf: 'flex-start' }} onClick={check}><Ico n="refresh" s={14} /> Verificar de novo</button>
+      <AutoRepliesField />
     </div>
+  );
+}
+
+/** Saudação/ausência do WhatsApp Business: não conta como resposta da equipe em "Aguardando nossa resposta". */
+function AutoRepliesField() {
+  const saved = useSetting<{ textos: string[] }>('whatsapp_automaticas', { textos: [] });
+  const [v, setV] = useState<string | null>(null);
+  const txt = v ?? saved.textos.join('\n\n');
+  const salvar = async () => {
+    const textos = txt.split(/\n\s*\n/).map((t) => t.trim()).filter((t) => t.length >= 8);
+    if (await setSetting('whatsapp_automaticas', { textos })) { toast(textos.length ? `${textos.length} mensagem(ns) automática(s) salva(s).` : 'Lista de mensagens automáticas limpa.'); setV(null); }
+  };
+  return (
+    <details className="intcard" style={{ '--c': 'var(--p)' } as React.CSSProperties}>
+      <summary>Mensagens automáticas do WhatsApp Business</summary>
+      <p className="mut" style={{ fontSize: 13, margin: '6px 0' }}>Cole aqui a saudação e a mensagem de ausência do WhatsApp Business (uma linha em branco entre cada uma). Elas não contam como resposta da equipe. Mensagens que saem até 6 segundos depois da mensagem do cliente também são tratadas como automáticas.</p>
+      <textarea className="inp" style={{ minHeight: 90 }} value={txt} onChange={(e) => setV(e.target.value)} placeholder="Olá! Obrigado pelo contato. Em breve retornamos." aria-label="Mensagens automáticas" />
+      <button className="btn sm" style={{ marginTop: 8 }} disabled={v === null} onClick={() => void salvar()}><Ico n="check" s={14} /> Salvar</button>
+    </details>
   );
 }
 

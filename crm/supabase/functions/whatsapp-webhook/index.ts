@@ -1,19 +1,38 @@
-// Recebe as mensagens do WhatsApp vindas do gateway (Evolution API ou Z-API).
-// URL do webhook no gateway: https://SEU-PROJETO.supabase.co/functions/v1/whatsapp-webhook?token=WA_WEBHOOK_TOKEN
+// Recebe as mensagens do WhatsApp: API oficial da Meta (Cloud API) ou gateway (Evolution API / Z-API).
+// API oficial: no painel da Meta, URL de callback https://SEU-PROJETO.supabase.co/functions/v1/whatsapp-webhook
+//   e token de verificação = WA_WEBHOOK_TOKEN. As mensagens são conferidas pela assinatura (META_APP_SECRET).
+// Gateways: https://SEU-PROJETO.supabase.co/functions/v1/whatsapp-webhook?token=WA_WEBHOOK_TOKEN
 // Deploy: supabase functions deploy whatsapp-webhook --no-verify-jwt
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
-import { normPhone, parseWebhook, phoneKey, safeEqual } from '../_shared/whatsapp.ts';
+import { normPhone, parseWebhook, safeEqual } from '../_shared/whatsapp.ts';
+import { autoTexts, ensureIdentity, isAutoReply, reclassify } from '../_shared/wadb.ts';
+import { verifyChallenge, verifySignature } from '../_shared/instagram.ts';
 
 const env = (k: string) => Deno.env.get(k) || '';
 
 Deno.serve(async (req) => {
-  if (req.method !== 'POST') return new Response('ok', { status: 200 });
   const url = new URL(req.url);
-  const token = url.searchParams.get('token') || req.headers.get('x-webhook-token') || '';
-  if (!safeEqual(token, env('WA_WEBHOOK_TOKEN'))) { console.warn('whatsapp-webhook: token inválido'); return new Response('forbidden', { status: 403 }); }
-  let body: unknown; try { body = await req.json(); } catch { return new Response('bad json', { status: 400 }); }
+  const meta = env('WA_PROVIDER') === 'meta';
+  if (req.method === 'GET' && meta) {
+    // verificação do endereço pelo painel da Meta
+    const ch = verifyChallenge(url.searchParams, env('WA_WEBHOOK_TOKEN'));
+    return ch ? new Response(ch, { status: 200 }) : new Response('forbidden', { status: 403 });
+  }
+  if (req.method !== 'POST') return new Response('ok', { status: 200 });
+  const raw = await req.text();
+  if (meta) {
+    if (!(await verifySignature(raw, req.headers.get('x-hub-signature-256'), env('META_APP_SECRET')))) { console.warn('whatsapp-webhook: assinatura inválida'); return new Response('forbidden', { status: 403 }); }
+  } else {
+    const token = url.searchParams.get('token') || req.headers.get('x-webhook-token') || '';
+    if (!safeEqual(token, env('WA_WEBHOOK_TOKEN'))) { console.warn('whatsapp-webhook: token inválido'); return new Response('forbidden', { status: 403 }); }
+  }
+  let body: unknown; try { body = JSON.parse(raw); } catch { return new Response('bad json', { status: 400 }); }
+  // o mesmo servidor Evolution pode ter outras instâncias (ex.: grupo de ofertas): só aceita a do CRM
+  const inst = (body as { instance?: string })?.instance;
+  if (env('WA_PROVIDER') !== 'zapi' && inst && env('EVO_INSTANCE') && inst !== env('EVO_INSTANCE')) return new Response('ignorado', { status: 200 });
   const sb = createClient(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'), { auth: { persistSession: false } });
   const meu = normPhone(env('WA_NUMBER'));
+  let autos: string[] | null = null;
 
   for (const ev of parseWebhook(body)) {
     try {
@@ -22,34 +41,32 @@ Deno.serve(async (req) => {
         await sb.from('messages').update({ status: ev.status, updated_at: new Date().toISOString() }).eq('channel', 'whatsapp').in('external_id', ev.ids).in('status', ordem);
         continue;
       }
+      if (ev.type === 'falha') {
+        await sb.from('messages').update({ status: 'falhou', error: ev.error, updated_at: new Date().toISOString() }).eq('channel', 'whatsapp').in('external_id', ev.ids);
+        continue;
+      }
       if (!ev.phone || ev.phone === meu) continue;
       // já existe (reenvio do gateway ou mensagem que o próprio CRM mandou)? não duplica
       const { data: ja } = await sb.from('messages').select('id').eq('channel', 'whatsapp').eq('external_id', ev.id).maybeSingle();
       if (ja) continue;
-      let { data: ident } = await sb.from('channel_identities').select('id,lead_id').eq('channel', 'whatsapp').eq('external_id', ev.phone).maybeSingle();
-      if (!ident) {
-        const { data: created } = await sb.from('channel_identities').upsert({ channel: 'whatsapp', external_id: ev.phone, display_name: ev.name }, { onConflict: 'channel,external_id', ignoreDuplicates: true }).select('id,lead_id').maybeSingle();
-        ident = created || (await sb.from('channel_identities').select('id,lead_id').eq('channel', 'whatsapp').eq('external_id', ev.phone).single()).data;
-      }
+      // contato: todo número que conversa aparece na lista de WhatsApp; vira lead só se estiver interessado
+      const ident = await ensureIdentity(sb, ev.phone, ev.fromMe ? '' : ev.name, '', env);
       if (!ident) continue;
-      if (!ident.lead_id) {
-        // procura um lead com o mesmo número (com ou sem o 9); se não achar e o cliente escreveu, cria o lead
-        const chave = phoneKey(ev.phone);
-        const { data: cands } = await sb.from('leads').select('id,whatsapp').not('whatsapp', 'is', null).order('created_at', { ascending: false }).limit(2000);
-        let leadId = (cands || []).find((l: { whatsapp: string }) => l.whatsapp && phoneKey(l.whatsapp) === chave)?.id as string | undefined;
-        if (!leadId && !ev.fromMe) {
-          const { data: lead } = await sb.from('leads').insert({ empresa: ev.name || `WhatsApp ${ev.phone.slice(2)}`, contato: ev.name, whatsapp: ev.phone.slice(2), origem: 'whatsapp', interesse: '', resumo: ev.text.slice(0, 500) }).select('id').single();
-          leadId = lead?.id;
-        }
-        if (leadId) { await sb.from('channel_identities').update({ lead_id: leadId }).eq('id', ident.id).is('lead_id', null); ident.lead_id = leadId; }
-      }
+      let isAuto = false;
       if (ev.fromMe) {
-        // mandada pelo celular (ou eco do CRM que ainda não gravou o id): casa com a que está "enviando"
+        // mandada pelo CRM (eco que ainda não gravou o id): casa com a que está "enviando"
         const desde = new Date(Date.now() - 5 * 60000).toISOString();
-        const { data: pend } = await sb.from('messages').select('id').eq('channel', 'whatsapp').eq('direction', 'out').eq('status', 'enviando').eq('lead_id', ident.lead_id).eq('body', ev.text).gte('updated_at', desde).is('external_id', null).limit(1).maybeSingle();
+        const { data: pend } = await sb.from('messages').select('id').eq('channel', 'whatsapp').eq('direction', 'out').eq('status', 'enviando').eq('identity_id', ident.id).eq('body', ev.text).gte('updated_at', desde).is('external_id', null).limit(1).maybeSingle();
         if (pend) { await sb.from('messages').update({ external_id: ev.id, status: 'enviada', provider_at: ev.at }).eq('id', pend.id); continue; }
+        // mandada pelo celular: resposta de verdade, ou saudação/ausência automática do WhatsApp Business?
+        if (autos === null) autos = await autoTexts(sb);
+        const { data: lastIn } = await sb.from('messages').select('created_at,provider_at').eq('identity_id', ident.id).eq('direction', 'in').order('created_at', { ascending: false }).limit(1).maybeSingle();
+        const secs = lastIn ? (Date.parse(ev.at) - Date.parse(lastIn.provider_at || lastIn.created_at)) / 1000 : null;
+        isAuto = isAutoReply(ev.text, autos, secs);
       }
-      await sb.from('messages').upsert({ lead_id: ident.lead_id, identity_id: ident.id, channel: 'whatsapp', direction: ev.fromMe ? 'out' : 'in', sender_name: ev.name, body: ev.text, external_id: ev.id, status: ev.fromMe ? 'enviada' : 'recebida', sent_by: null, provider_at: ev.at }, { onConflict: 'channel,external_id', ignoreDuplicates: true });
+      await sb.from('messages').upsert({ lead_id: ident.lead_id, identity_id: ident.id, channel: 'whatsapp', direction: ev.fromMe ? 'out' : 'in', sender_name: ev.name, body: ev.text, external_id: ev.id, status: ev.fromMe ? 'enviada' : 'recebida', sent_by: null, provider_at: ev.at, is_auto: isAuto }, { onConflict: 'channel,external_id', ignoreDuplicates: true });
+      // a resposta da equipe também muda a leitura da conversa (ex.: "pode ser às 10h?" → "sim")
+      if (!isAuto) await reclassify(sb, ident.id, { autoLead: !ev.fromMe });
     } catch (e) { console.error('whatsapp-webhook: falha no evento', e); }
   }
   await sb.from('app_settings').upsert({ key: 'integracao_whatsapp', data: { ultimo_evento: new Date().toISOString() }, updated_at: new Date().toISOString() });
