@@ -4,7 +4,7 @@
 // quem a equipe removeu dos leads.
 import { classifyChat, INTERESSADO, type CMsg } from './classify.ts';
 import { normTxt } from './temperature.ts';
-import { phoneVariants } from './whatsapp.ts';
+import { downloadMetaMedia, extFor, phoneVariants, safeName, type WaMedia } from './whatsapp.ts';
 
 // deno-lint-ignore no-explicit-any
 type SB = any;
@@ -91,4 +91,16 @@ export async function reclassify(sb: SB, identId: string, opts: { autoLead?: boo
   const lastIn = ((ms || []) as CMsg[]).find((m) => m.direction === 'in' && !m.is_auto);
   const recente = !opts.recentDays || (lastIn && Date.now() - new Date(lastIn.created_at).getTime() <= opts.recentDays * 86400000);
   if (opts.autoLead !== false && recente && !ci.lead_id && INTERESSADO.includes(cat) && !c.recusou) await promote(sb, identId);
+}
+
+/** Baixa o arquivo da Meta e guarda no bucket privado wa-media. Devolve os campos de mídia da mensagem (com o erro, se falhar). */
+export async function storeMedia(sb: SB, env: Env, identId: string, msgId: string, media: WaMedia): Promise<Record<string, unknown>> {
+  const base = { media_type: media.kind, media_id: media.id, media_mime: media.mime.split(';')[0].trim(), media_name: media.name };
+  const r = await downloadMetaMedia(env, media.id);
+  if (!r.ok) return { ...base, media_error: r.error };
+  const mime = (r.mime || media.mime).split(';')[0].trim();
+  const path = `in/${identId}/${safeName(msgId, 'msg')}.${extFor(mime)}`;
+  const up = await sb.storage.from('wa-media').upload(path, r.bytes, { contentType: mime || 'application/octet-stream', upsert: true });
+  if (up.error) { console.error('storeMedia:', up.error.message); return { ...base, media_mime: mime, media_error: 'Não consegui guardar o arquivo no CRM. O bucket wa-media existe? (rode o supabase-v6-midia.sql)' }; }
+  return { ...base, media_mime: mime, media_path: path, media_size: r.bytes.length, media_error: '' };
 }

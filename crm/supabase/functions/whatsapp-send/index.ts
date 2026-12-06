@@ -3,7 +3,8 @@
 //   API oficial: META_WA_TOKEN, META_WA_PHONE_ID, META_APP_SECRET (opcionais: META_WA_TEMPLATE, META_WA_TEMPLATE_LANG)
 //   Evolution: EVO_URL, EVO_API_KEY, EVO_INSTANCE · Z-API: ZAPI_INSTANCE, ZAPI_TOKEN, ZAPI_CLIENT_TOKEN
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
-import { buildSend, buildStatus, buildTemplate, isConnected, metaErrorPt, normPhone, sentId, type Provider } from '../_shared/whatsapp.ts';
+import { buildSend, buildSendMedia, buildStatus, buildTemplate, isConnected, mediaCaption, mediaKind, metaErrorPt, normPhone, sentId, uploadMetaMedia, MEDIA_MAX, type Provider } from '../_shared/whatsapp.ts';
+import { storeMedia } from '../_shared/wadb.ts';
 
 const env = (k: string) => Deno.env.get(k) || '';
 const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, apikey, content-type', 'Access-Control-Allow-Methods': 'POST, OPTIONS' };
@@ -16,7 +17,7 @@ Deno.serve(async (req) => {
   const { data: isAdmin } = await user.rpc('is_admin');
   if (isAdmin !== true) return json({ ok: false, error: 'Você não tem permissão para enviar mensagens.' }, 403);
   const sb = createClient(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'), { auth: { persistSession: false } });
-  let body: { message_id?: string; status?: boolean; template?: string; lang?: string; var1?: string };
+  let body: { message_id?: string; status?: boolean; template?: string; lang?: string; var1?: string; media_retry?: string };
   try { body = await req.json(); } catch { return json({ ok: false, error: 'Pedido inválido.' }, 400); }
 
   const p = (env('WA_PROVIDER') || 'evolution') as Provider;
@@ -28,13 +29,22 @@ Deno.serve(async (req) => {
     return json({ ok: true, configured, connected, provider: p, account: env('WA_NUMBER'), last_event: (data?.data as { ultimo_evento?: string })?.ultimo_evento || null,
       template: p === 'meta' ? env('META_WA_TEMPLATE') || 'hello_world' : undefined, template_lang: p === 'meta' ? env('META_WA_TEMPLATE_LANG') || ((env('META_WA_TEMPLATE') || 'hello_world') === 'hello_world' ? 'en_US' : 'pt_BR') : undefined });
   }
+  // tenta de novo baixar um arquivo recebido que não foi guardado (a Meta mantém o arquivo por 30 dias)
+  if (body.media_retry) {
+    const { data: m } = await sb.from('messages').select('id,identity_id,external_id,media_type,media_id,media_mime,media_name,media_path').eq('id', body.media_retry).eq('channel', 'whatsapp').maybeSingle();
+    if (!m || !m.media_id || !m.identity_id || !m.external_id) return json({ ok: false, error: 'Arquivo não encontrado.' }, 404);
+    if (m.media_path) return json({ ok: true });
+    const f = await storeMedia(sb, env, m.identity_id, m.external_id, { kind: m.media_type, id: m.media_id, mime: m.media_mime || '', name: m.media_name || '' });
+    await sb.from('messages').update(f).eq('id', m.id);
+    return json({ ok: !f.media_error, error: (f.media_error as string) || undefined });
+  }
   if (!body.message_id) return json({ ok: false, error: 'Mensagem não informada.' }, 400);
   if (!configured) return json({ ok: false, error: 'O WhatsApp ainda não está conectado no servidor.' }, 503);
 
   // trava: uma tentativa por vez e nunca reenvia o que já saiu
   const { data: msg } = await sb.from('messages').update({ status: 'enviando', error: '', updated_at: new Date().toISOString() })
     .eq('id', body.message_id).eq('channel', 'whatsapp').eq('direction', 'out').in('status', ['pendente', 'falhou']).is('external_id', null)
-    .select('id,lead_id,identity_id,body,attempts').maybeSingle();
+    .select('id,lead_id,identity_id,body,attempts,media_type,media_path,media_mime,media_name').maybeSingle();
   if (!msg) {
     const { data: cur } = await sb.from('messages').select('status').eq('id', body.message_id).maybeSingle();
     return json({ ok: ['enviada', 'entregue', 'lida'].includes(cur?.status || ''), status: cur?.status, error: cur ? undefined : 'Mensagem não encontrada.' });
@@ -74,7 +84,20 @@ Deno.serve(async (req) => {
   }
 
   try {
-    const s = p === 'meta' && tpl ? buildTemplate(env, phone, tpl, body.lang || env('META_WA_TEMPLATE_LANG') || (tpl === 'hello_world' ? 'en_US' : 'pt_BR'), body.var1) : buildSend(p, env, phone, msg.body);
+    let s: { url: string; init: RequestInit };
+    if (msg.media_path) {
+      // arquivo: sai do bucket do CRM, sobe para a Meta e vai por id
+      if (p !== 'meta') return fail('Enviar arquivos só funciona pela API oficial da Meta.', 'media sem meta');
+      const kind = mediaKind(msg.media_mime);
+      if (!kind) return fail('O WhatsApp não aceita este tipo de arquivo. Use JPG, PNG, MP4, PDF, DOC, XLS, PPT, TXT ou áudio (MP3, M4A, AAC, AMR, OGG).', 'mime ' + msg.media_mime);
+      const dl = await sb.storage.from('wa-media').download(msg.media_path);
+      if (dl.error || !dl.data) return fail('Não achei o arquivo no CRM. Anexe de novo.', dl.error);
+      const bytes = new Uint8Array(await dl.data.arrayBuffer());
+      if (bytes.length > MEDIA_MAX[kind]) return fail(`Arquivo grande demais para o WhatsApp (máximo ${Math.round(MEDIA_MAX[kind] / 1048576)} MB para ${kind === 'image' ? 'foto' : kind === 'video' ? 'vídeo' : kind === 'audio' ? 'áudio' : 'documento'}).`, 'tamanho');
+      const up = await uploadMetaMedia(env, bytes, msg.media_mime, msg.media_name || 'arquivo');
+      if (!up.ok) return fail(up.error, up);
+      s = buildSendMedia(env, phone, kind, up.id, mediaCaption(msg.body, kind, msg.media_name), msg.media_name || 'arquivo');
+    } else s = p === 'meta' && tpl ? buildTemplate(env, phone, tpl, body.lang || env('META_WA_TEMPLATE_LANG') || (tpl === 'hello_world' ? 'en_US' : 'pt_BR'), body.var1) : buildSend(p, env, phone, msg.body);
     const r = await fetch(s.url, s.init);
     const j = await r.json().catch(() => ({}));
     const id = sentId(p, j);

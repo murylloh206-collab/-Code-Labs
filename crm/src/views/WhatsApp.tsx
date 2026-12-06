@@ -17,6 +17,7 @@ import { callFn } from './Conversation';
 import { CATEGORIA, TEMPERATURA, classifyChat, type Categoria } from '../../supabase/functions/_shared/classify';
 import { asTemp } from '../../supabase/functions/_shared/temperature';
 import { AwaitBar } from './LeadBits';
+import { Midia, legenda, prepararAnexo, subirAnexo, tamanho, type Anexo } from './WaMedia';
 import type { Lead } from '../types';
 
 export type Contato = {
@@ -25,7 +26,8 @@ export type Contato = {
   awaiting?: '' | 'nos' | 'cliente'; awaiting_since?: string | null;
   last_message_at: string | null; last_preview: string; last_direction: string; unread: number; archived: boolean;
 };
-type Msg = { id: string; identity_id: string | null; lead_id: string | null; direction: 'in' | 'out'; body: string; status: string; error: string; created_at: string; sender_name: string; is_auto?: boolean };
+type Msg = { id: string; identity_id: string | null; lead_id: string | null; direction: 'in' | 'out'; body: string; status: string; error: string; created_at: string; sender_name: string; is_auto?: boolean;
+  media_type?: string; media_path?: string; media_mime?: string; media_name?: string; media_size?: number; media_id?: string; media_error?: string };
 type Chat = { jid: string; phone: string; name: string; picture: string; at: number; unread: number };
 
 const STATUS: Record<string, string> = { recebida: 'Recebida', pendente: 'Aguardando envio', enviando: 'Enviando…', enviada: 'Enviada', entregue: 'Entregue', lida: 'Lida', falhou: 'Não foi enviada' };
@@ -186,6 +188,9 @@ function Chat({ c, conn, onBack, onLead, lead, onChanged }: { c: Contato; conn: 
   const [msgs, setMsgs] = useState<Msg[] | null>(null);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
+  const [anexo, setAnexo] = useState<Anexo | null>(null);
+  const [arrasta, setArrasta] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const load = async () => {
     const { data, error } = await sb().from('messages').select('*').eq('identity_id', c.id).order('created_at', { ascending: false }).limit(400);
@@ -215,16 +220,29 @@ function Chat({ c, conn, onBack, onLead, lead, onChanged }: { c: Contato; conn: 
     } catch (e) { toast(errMsg(e), 'erro'); }
     setBusy(false); void load();
   };
+  const anexar = async (f?: File | null) => {
+    if (!f) return;
+    const r = await prepararAnexo(f);
+    if (!r.ok) { toast(r.error, 'erro'); return; }
+    setAnexo((old) => { if (old?.preview) URL.revokeObjectURL(old.preview); return r.a; });
+  };
+  const tirarAnexo = () => setAnexo((old) => { if (old?.preview) URL.revokeObjectURL(old.preview); return null; });
+  const rebaixar = async (m: Msg) => {
+    const r = await callFn('whatsapp-send', { media_retry: m.id });
+    if (!r.ok) toast(r.error || 'Não consegui baixar o arquivo.', 'erro');
+    void load();
+  };
   const send = async (retry?: Msg) => {
     const body = text.trim();
-    if (!retry && !body) return;
+    if (!retry && !body && !anexo) return;
     setBusy(true);
     try {
       let id = retry?.id;
       if (!id) {
-        const { data, error } = await sb().from('messages').insert({ lead_id: c.lead_id, identity_id: c.id, channel: 'whatsapp', direction: 'out', body, status: 'pendente', client_key: crypto.randomUUID() }).select('id').single();
+        const extra = anexo ? await subirAnexo(anexo, body) : { body };
+        const { data, error } = await sb().from('messages').insert({ lead_id: c.lead_id, identity_id: c.id, channel: 'whatsapp', direction: 'out', ...extra, status: 'pendente', client_key: crypto.randomUUID() }).select('id').single();
         if (error) throw error;
-        id = (data as { id: string }).id; setText('');
+        id = (data as { id: string }).id; setText(''); tirarAnexo();
       }
       const r = await callFn('whatsapp-send', { message_id: id });
       if (!r.ok) toast(r.error || 'Não consegui enviar.', 'erro');
@@ -256,7 +274,10 @@ function Chat({ c, conn, onBack, onLead, lead, onChanged }: { c: Contato; conn: 
   const enter = (e: React.KeyboardEvent) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); } };
   let dia = '';
   return (
-    <div className="wa-chat">
+    <div className={'wa-chat' + (arrasta ? ' drop' : '')}
+      onDragOver={(e) => { if (oficial && janela && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setArrasta(true); } }}
+      onDragLeave={(e) => { if (e.currentTarget === e.target) setArrasta(false); }}
+      onDrop={(e) => { setArrasta(false); if (oficial && janela && e.dataTransfer.files[0]) { e.preventDefault(); void anexar(e.dataTransfer.files[0]); } }}>
       <header className="wa-ch">
         <button className="ib wa-back" onClick={onBack} aria-label="Voltar para a lista"><Ico n="arrow" s={18} /></button>
         <Foto c={c} size={40} />
@@ -283,7 +304,8 @@ function Chat({ c, conn, onBack, onLead, lead, onChanged }: { c: Contato; conn: 
               {novo && <div className="conv-day"><span>{d}</span></div>}
               <div className={'bub ' + (m.direction === 'in' ? 'b-in' : 'b-out') + (m.status === 'falhou' ? ' fail' : '')}>
                 {m.is_auto && <div className="bub-h">Automática · não conta como resposta</div>}
-                <p>{m.body}</p>
+                {m.media_type && <Midia m={m} onRetry={() => void rebaixar(m)} />}
+                {(m.media_type ? legenda(m) : m.body) && <p>{m.media_type ? legenda(m) : m.body}</p>}
                 <div className="bub-s"><time>{dataHoraBR(m.created_at).slice(-5)}</time>
                   {m.direction === 'out' && <span className={'tick ' + m.status} title={STATUS[m.status] || m.status}>{TICK[m.status] || STATUS[m.status] || m.status}</span>}
                   {m.error && <span className="err">{m.error}</span>}
@@ -302,10 +324,20 @@ function Chat({ c, conn, onBack, onLead, lead, onChanged }: { c: Contato; conn: 
           <input value={tpl.var1} onChange={(e) => setTpl({ ...tpl, var1: e.target.value })} aria-label="Texto da variável {{1}} (se o modelo tiver)" placeholder="{{1}} (opcional)" />
           <button className="btn sm pri" disabled={busy || !tpl.name.trim()} onClick={() => void sendTemplate()}><Ico n="send" s={14} /> Enviar modelo</button>
         </div>
-      </div> : <div className="conv-bar wa-bar">
-        <textarea rows={1} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={enter} placeholder={`Mensagem para ${nomeDe(c)}`} aria-label="Mensagem" />
-        <button className="conv-send" disabled={busy || !text.trim()} onClick={() => void send()} aria-label="Enviar" title="Enviar (Enter) · Shift+Enter pula linha"><Ico n="send" s={18} /></button>
-      </div>}
+      </div> : <>
+        {anexo && <div className="wa-anx" role="group" aria-label="Arquivo para enviar">
+          {anexo.preview ? <img src={anexo.preview} alt="" /> : <span className="wa-anx-i"><Ico n={anexo.kind === 'image' ? 'image' : 'file'} s={20} /></span>}
+          <span className="wa-anx-n"><b>{anexo.name}</b><small>{tamanho(anexo.blob.size)}{anexo.kind === 'audio' ? ' · áudio não leva legenda' : ' · escreva a legenda abaixo (opcional)'}</small></span>
+          <button className="ib" onClick={tirarAnexo} aria-label="Tirar arquivo" title="Tirar arquivo"><Ico n="x" s={16} /></button>
+        </div>}
+        <div className="conv-bar wa-bar">
+          <input ref={fileRef} type="file" hidden accept="image/*,video/mp4,video/3gpp,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt" onChange={(e) => { void anexar(e.target.files?.[0]); e.target.value = ''; }} />
+          {oficial && <button className="ib wa-clip" onClick={() => fileRef.current?.click()} disabled={busy} aria-label="Anexar arquivo" title="Anexar foto, vídeo, áudio ou PDF"><Ico n="clip" s={19} /></button>}
+          <textarea rows={1} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={enter} placeholder={anexo ? 'Legenda (opcional)' : `Mensagem para ${nomeDe(c)}`} aria-label="Mensagem"
+            onPaste={(e) => { const f = oficial ? Array.from(e.clipboardData.files)[0] : undefined; if (f) { e.preventDefault(); void anexar(f); } }} />
+          <button className="conv-send" disabled={busy || (!text.trim() && !anexo)} onClick={() => void send()} aria-label="Enviar" title="Enviar (Enter) · Shift+Enter pula linha"><Ico n="send" s={18} /></button>
+        </div>
+      </>}
     </div>
   );
 }

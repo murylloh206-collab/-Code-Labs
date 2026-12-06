@@ -216,6 +216,14 @@ Regras da API oficial que o CRM já segue:
 - A Meta não deixa importar contatos nem conversas antigas: elas aparecem a partir das próximas mensagens.
 - Celular com o 9 ou sem o 9 cai na mesma conversa.
 
+### Fotos, áudios, vídeos e PDF (v6)
+
+1. No Supabase, SQL Editor: rode `supabase-v6-midia.sql` (cria as colunas e o bucket privado `wa-media`).
+2. Publique de novo `whatsapp-webhook` (com `--no-verify-jwt`) e `whatsapp-send`.
+3. **Receber**: foto, áudio, vídeo, documento e figurinha são baixados da Meta na hora e guardados no bucket (limite de 25 MB por arquivo recebido). Se o download falhar (ex.: token vencido), a mensagem aparece com o motivo e o botão **Tentar baixar** (a Meta guarda o arquivo por 30 dias).
+4. **Enviar**: clipe ao lado da caixa de texto (ou arrastar o arquivo, ou colar uma imagem). O texto digitado vira a legenda. Aceita JPG/PNG (até 5 MB), MP4 (16 MB), áudio MP3, M4A, AAC, AMR e OGG (16 MB), e PDF, DOC(X), XLS(X), PPT(X) e TXT (até 50 MB). WebP, GIF e fotos grandes são convertidos para JPG no navegador. Áudio não leva legenda.
+5. Só pela API oficial, e só dentro da janela de 24 h (igual ao texto). Os arquivos abrem por link temporário; o bucket não é público.
+
 ## WhatsApp no CRM (Evolution API ou Z-API)
 
 Número da empresa: **(19) 99595-2224** (WhatsApp Business). Gateway não oficial: funciona lendo o QR code, como o WhatsApp Web. Evite mandar mensagens em massa para quem não conhece a empresa, para o número não ser bloqueado.

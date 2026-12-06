@@ -3,7 +3,8 @@
 // crm.url:     URL do projeto Supabase
 // crm.anonKey: chave "anon public" (pode ficar no site: ela só consegue INSERIR dados)
 export const SITE = {
-  whatsapp: '',
+  whatsapp: '5519995952224',
+  email: 'contato.codelabs@gmail.com',
   crm: {
     url: 'https://qksbdasxqzqnivzhoixs.supabase.co',
     anonKey:

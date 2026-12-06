@@ -5,7 +5,7 @@
 // Deploy: supabase functions deploy whatsapp-webhook --no-verify-jwt
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { normPhone, parseWebhook, safeEqual } from '../_shared/whatsapp.ts';
-import { autoTexts, ensureIdentity, isAutoReply, reclassify } from '../_shared/wadb.ts';
+import { autoTexts, ensureIdentity, isAutoReply, reclassify, storeMedia } from '../_shared/wadb.ts';
 import { verifyChallenge, verifySignature } from '../_shared/instagram.ts';
 
 const env = (k: string) => Deno.env.get(k) || '';
@@ -64,7 +64,9 @@ Deno.serve(async (req) => {
         const secs = lastIn ? (Date.parse(ev.at) - Date.parse(lastIn.provider_at || lastIn.created_at)) / 1000 : null;
         isAuto = isAutoReply(ev.text, autos, secs);
       }
-      await sb.from('messages').upsert({ lead_id: ident.lead_id, identity_id: ident.id, channel: 'whatsapp', direction: ev.fromMe ? 'out' : 'in', sender_name: ev.name, body: ev.text, external_id: ev.id, status: ev.fromMe ? 'enviada' : 'recebida', sent_by: null, provider_at: ev.at, is_auto: isAuto }, { onConflict: 'channel,external_id', ignoreDuplicates: true });
+      // foto, áudio, vídeo e documento: baixa da Meta e guarda no CRM (a falha não perde a mensagem)
+      const midia = ev.media && meta ? await storeMedia(sb, env, ident.id, ev.id, ev.media) : {};
+      await sb.from('messages').upsert({ lead_id: ident.lead_id, identity_id: ident.id, channel: 'whatsapp', direction: ev.fromMe ? 'out' : 'in', sender_name: ev.name, body: ev.text, external_id: ev.id, status: ev.fromMe ? 'enviada' : 'recebida', sent_by: null, provider_at: ev.at, is_auto: isAuto, ...midia }, { onConflict: 'channel,external_id', ignoreDuplicates: true });
       // a resposta da equipe também muda a leitura da conversa (ex.: "pode ser às 10h?" → "sim")
       if (!isAuto) await reclassify(sb, ident.id, { autoLead: !ev.fromMe });
     } catch (e) { console.error('whatsapp-webhook: falha no evento', e); }

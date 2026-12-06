@@ -6,8 +6,9 @@
 // Gateways não oficiais: o número pode ser bloqueado se mandar muita mensagem para quem não conhece.
 
 export type Provider = 'evolution' | 'zapi' | 'meta';
+export type WaMedia = { kind: 'image' | 'audio' | 'video' | 'document' | 'sticker'; id: string; mime: string; name: string };
 export type WaEvent =
-  | { type: 'message'; id: string; phone: string; fromMe: boolean; text: string; name: string; at: string }
+  | { type: 'message'; id: string; phone: string; fromMe: boolean; text: string; name: string; at: string; media?: WaMedia }
   | { type: 'status'; ids: string[]; status: 'entregue' | 'lida' }
   | { type: 'falha'; ids: string[]; error: string };
 
@@ -107,6 +108,13 @@ function metaText(m: any): string {
     default: return '(mensagem não suportada)';
   }
 }
+/** Arquivo anexado à mensagem (foto, áudio, vídeo, documento, figurinha). Só o id: o arquivo é baixado depois. */
+export function metaMedia(m: any): WaMedia | undefined {
+  const k = m?.type as WaMedia['kind'];
+  if (k !== 'image' && k !== 'audio' && k !== 'video' && k !== 'document' && k !== 'sticker') return undefined;
+  const o = m[k]; if (!o?.id) return undefined;
+  return { kind: k, id: String(o.id), mime: String(o.mime_type || ''), name: String(o.filename || '') };
+}
 function parseMeta(body: any): WaEvent[] {
   const out: WaEvent[] = [];
   for (const e of Array.isArray(body.entry) ? body.entry : []) {
@@ -118,7 +126,7 @@ function parseMeta(body: any): WaEvent[] {
           if (m?.group_id || !m?.from) continue;
           const text = metaText(m);
           if (!text) continue;
-          out.push({ type: 'message', id: String(m.id), phone: normPhone(m.from), fromMe: false, text, name: nomes.get(String(m.from)) || '', at: ts(m.timestamp) });
+          out.push({ type: 'message', id: String(m.id), phone: normPhone(m.from), fromMe: false, text, name: nomes.get(String(m.from)) || '', at: ts(m.timestamp), media: metaMedia(m) });
         }
         for (const st of v.statuses || []) {
           const id = String(st?.id || ''); if (!id) continue;
@@ -131,7 +139,7 @@ function parseMeta(body: any): WaEvent[] {
       if (ch?.field === 'smb_message_echoes') {
         for (const m of v.message_echoes || []) {
           const text = metaText(m); if (!text || !m?.to) continue;
-          out.push({ type: 'message', id: String(m.id), phone: normPhone(m.to), fromMe: true, text, name: '', at: ts(m.timestamp) });
+          out.push({ type: 'message', id: String(m.id), phone: normPhone(m.to), fromMe: true, text, name: '', at: ts(m.timestamp), media: metaMedia(m) });
         }
       }
     }
@@ -188,3 +196,79 @@ export function buildStatus(p: Provider, env: (k: string) => string): { url: str
   return { url: `${env('EVO_URL').replace(/\/$/, '')}/instance/connectionState/${encodeURIComponent(env('EVO_INSTANCE'))}`, init: { headers: { apikey: env('EVO_API_KEY') } } };
 }
 export function isConnected(p: Provider, j: any): boolean { return p === 'meta' ? !!(j?.display_phone_number || j?.id) : p === 'zapi' ? !!j?.connected : String(j?.instance?.state || j?.state || '') === 'open'; }
+
+/* ---------------- Arquivos (API oficial) ---------------- */
+/** Limites do WhatsApp: foto 5 MB, áudio e vídeo 16 MB, documento 100 MB (o CRM limita a 50 MB pelo Storage). */
+export const MEDIA_MAX: Record<WaMedia['kind'], number> = { image: 5 * 1024 * 1024, audio: 16 * 1024 * 1024, video: 16 * 1024 * 1024, document: 50 * 1024 * 1024, sticker: 1024 * 1024 };
+const DOC_MIMES = ['application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-powerpoint', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'text/plain'];
+/** Tipo de mensagem do WhatsApp para um arquivo, ou null se a API oficial não aceita esse formato. */
+export function mediaKind(mime: string): Exclude<WaMedia['kind'], 'sticker'> | null {
+  const m = String(mime || '').toLowerCase().split(';')[0].trim();
+  if (m === 'image/jpeg' || m === 'image/png') return 'image';
+  if (m === 'video/mp4' || m === 'video/3gpp') return 'video';
+  if (['audio/aac', 'audio/amr', 'audio/mpeg', 'audio/mp4', 'audio/ogg'].includes(m)) return 'audio';
+  if (DOC_MIMES.includes(m)) return 'document';
+  return null;
+}
+const EXT: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'video/mp4': 'mp4', 'video/3gpp': '3gp', 'video/quicktime': 'mov',
+  'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/aac': 'aac', 'audio/amr': 'amr', 'application/pdf': 'pdf', 'application/msword': 'doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx', 'application/vnd.ms-excel': 'xls', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.ms-powerpoint': 'ppt', 'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx', 'text/plain': 'txt' };
+export const extFor = (mime: string) => EXT[String(mime || '').toLowerCase().split(';')[0].trim()] || 'bin';
+/** Nome seguro para o Storage: sem acento, espaço ou símbolo. */
+export function safeName(n: string, fallback = 'arquivo'): string {
+  const base = String(n || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^[._]+/, '').slice(-80);
+  return base || fallback;
+}
+
+/** Baixa um arquivo recebido: a Meta devolve um link temporário (5 min) que também exige o token. */
+export async function downloadMetaMedia(env: (k: string) => string, mediaId: string, maxBytes = 25 * 1024 * 1024):
+  Promise<{ ok: true; bytes: Uint8Array; mime: string } | { ok: false; error: string }> {
+  try {
+    const auth = { Authorization: `Bearer ${env('META_WA_TOKEN')}` };
+    const r1 = await fetch(`${graph(env)}/${encodeURIComponent(mediaId)}`, { headers: auth, signal: AbortSignal.timeout(15000) });
+    const j = await r1.json().catch(() => ({}));
+    if (!r1.ok || !j?.url) return { ok: false, error: j?.error?.code === 190 ? 'Token da Meta vencido: não consegui baixar o arquivo.' : 'A Meta não liberou o arquivo (pode ter passado de 30 dias).' };
+    if (Number(j.file_size) > maxBytes) return { ok: false, error: 'Arquivo grande demais para guardar no CRM.' };
+    const r2 = await fetch(String(j.url), { headers: auth, signal: AbortSignal.timeout(45000) });
+    if (!r2.ok) return { ok: false, error: 'Não consegui baixar o arquivo da Meta.' };
+    const buf = new Uint8Array(await r2.arrayBuffer());
+    if (buf.length > maxBytes) return { ok: false, error: 'Arquivo grande demais para guardar no CRM.' };
+    return { ok: true, bytes: buf, mime: String(j.mime_type || r2.headers.get('content-type') || '') };
+  } catch { return { ok: false, error: 'Não consegui baixar o arquivo (sem resposta da Meta).' }; }
+}
+
+/** Envia o arquivo para a Meta e devolve o id dele (usado na mensagem). */
+export async function uploadMetaMedia(env: (k: string) => string, bytes: Uint8Array, mime: string, name: string): Promise<{ ok: true; id: string } | { ok: false; error: string; code?: number }> {
+  try {
+    const f = new FormData();
+    f.append('messaging_product', 'whatsapp');
+    f.append('type', mime);
+    f.append('file', new Blob([bytes as BlobPart], { type: mime }), name);
+    const r = await fetch(`${graph(env)}/${env('META_WA_PHONE_ID')}/media`, { method: 'POST', headers: { Authorization: `Bearer ${env('META_WA_TOKEN')}` }, body: f, signal: AbortSignal.timeout(60000) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j?.id) return { ok: false, error: metaErrorPt(j?.error, r.status), code: j?.error?.code };
+    return { ok: true, id: String(j.id) };
+  } catch { return { ok: false, error: 'Sem resposta da Meta ao enviar o arquivo. Tente de novo.' }; }
+}
+
+/** Mensagem com arquivo (id vindo de uploadMetaMedia). Áudio não aceita legenda. */
+export function buildSendMedia(env: (k: string) => string, phone: string, kind: Exclude<WaMedia['kind'], 'sticker'>, mediaId: string, caption: string, filename: string): { url: string; init: RequestInit } {
+  const o: Record<string, unknown> = { id: mediaId };
+  if (caption && kind !== 'audio') o.caption = caption;
+  if (kind === 'document') o.filename = filename;
+  return { url: `${graph(env)}/${env('META_WA_PHONE_ID')}/messages`,
+    init: { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env('META_WA_TOKEN')}` },
+      body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', to: phone, type: kind, [kind]: o }) } };
+}
+
+/** Texto que o CRM usa no lugar da legenda quando o arquivo não tem uma (aparece na lista de conversas). */
+export function mediaPlaceholder(kind: string, name = ''): string {
+  return kind === 'image' ? '(foto)' : kind === 'video' ? '(vídeo)' : kind === 'audio' ? '(áudio)' : kind === 'sticker' ? '(figurinha)' : (name || '(documento)');
+}
+/** A mensagem tem legenda de verdade? (não é o texto padrão nem o nome do arquivo) */
+export function mediaCaption(body: string, kind: string, name = ''): string {
+  const b = String(body || '').trim();
+  return !b || b === mediaPlaceholder(kind, name) || b === name || /^\((foto|vídeo|áudio|figurinha|documento)\)$/.test(b) ? '' : b;
+}
